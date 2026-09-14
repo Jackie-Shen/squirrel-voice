@@ -170,6 +170,7 @@ final class SquirrelInputController: IMKInputController {
         } else {
           // 不 break：继续下方正常 Rime 处理，本键参与拼音输入
           SquirrelVoiceLog.write("keyDown（voiceActive）其他键 → 放弃语音结果")
+          NSApp.squirrelAppDelegate.voiceNative?.cancelRecording()
           resetVoiceState()
           hidePalettes()
         }
@@ -309,6 +310,15 @@ final class SquirrelInputController: IMKInputController {
 
   override func deactivateServer(_ sender: Any!) {
     SquirrelVoiceLog.write("deactivateServer voiceActive=\(voiceActive)")
+    // 失焦 = 丢弃语音：否则录音/定稿会在用户切走后仍占用麦克风，
+    // 下一个 partial 还会把候选窗弹到新焦点的输入框上。
+    // voiceActive 时走完整丢弃（作废会话 + 关窗）；否则也要闸门住无面板的残留会话，
+    // 但不能碰 Rime 组合（用户可能带着半截拼音切走，clear_composition 会吞掉它）。
+    if voiceActive {
+      voiceDiscard()
+    } else {
+      NSApp.squirrelAppDelegate.voiceNative?.cancelRecording()
+    }
     hidePalettes()
     commitComposition(sender)
     client = nil

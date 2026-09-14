@@ -113,9 +113,11 @@ extension SquirrelInputController {
     NSApp.squirrelAppDelegate.voiceNative?.reportCommit(text: text)
   }
 
-  /// Esc：丢弃本次语音结果。
+  /// Esc：丢弃本次语音结果。必须同时作废协调器的录音会话——只清 IC 状态的话
+  /// 麦克风继续采集，下一个 partial 事件会把候选窗重新弹出来。
   func voiceDiscard() {
     SquirrelVoiceLog.write("voiceDiscard text=\"\(voiceText.prefix(40))\"")
+    NSApp.squirrelAppDelegate.voiceNative?.cancelRecording()
     resetVoiceState()
     voiceClearStaleComposition(hidePanel: true)
   }

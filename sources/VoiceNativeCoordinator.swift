@@ -37,6 +37,9 @@ final class VoiceNativeCoordinator {
   private var hasReleased = false
   /// 防 .ended 回调与超时兜底重复定稿。
   private var finalInFlight = false
+  /// Esc 已宣告本次会话作废（stopRecordingEarly 的等价物）：闸门住事件循环与
+  /// processFinal，之后任何 partial/final 都不许再回填候选窗。beginRecording 复位。
+  private var cancelled = false
   /// 最后一次 partial 文本：final 段为空时（过短/竞态）回退用它，防空 final 把候选窗藏掉。
   private var lastPartialText = ""
   /// 最近一次收到转写事件（partial/final/ended）的时刻。看门狗用它区分
@@ -192,6 +195,18 @@ final class VoiceNativeCoordinator {
     endRecording()
   }
 
+  /// Esc（voiceDiscard）→ 彻底作废本次语音会话：停麦克风、停转写，并闸门住
+  /// 之后所有 partial/final 事件回填候选窗。区别于 stopRecordingEarly（那仍会定稿上屏）。
+  func cancelRecording() {
+    guard isRecording else { return }
+    SquirrelVoiceLog.write("cancelRecording（Esc 丢弃，作废会话 \(sessionID.prefix(8))）")
+    cancelled = true
+    if let session = transcriberSession {
+      Task { await session.stop() }
+    }
+    teardownSession()
+  }
+
   // MARK: - 热键（IME 内切换模式，不需要输入监控权限）
 
   /// 热键触发方式：SquirrelInputController.handle() 收到 keyDown 后询问是否命中
@@ -246,6 +261,7 @@ final class VoiceNativeCoordinator {
       return
     }
     SquirrelVoiceLog.write("beginRecording")
+    cancelled = false
     // 录音开始：关掉可能残留的候选窗（如误触 ` 弹出的符号分组菜单），并清掉 Rime 残留组合。
     route(.start)
     sessionID = UUID().uuidString
@@ -265,6 +281,7 @@ final class VoiceNativeCoordinator {
         SquirrelVoiceLog.write("麦克风权限被拒")
         // route 里有 UI 操作，必须主线程（回调在后台线程）。
         DispatchQueue.main.async {
+          guard !self.cancelled else { return }   // 等权限弹窗期间用户已 Esc 作废
           self.route(.final(text: "", status: "未授予麦克风权限"))
           self.teardownSession()
         }
@@ -272,6 +289,7 @@ final class VoiceNativeCoordinator {
       }
       SFSpeechRecognizer.requestAuthorization { status in
         DispatchQueue.main.async {
+          guard !self.cancelled else { return }   // 等权限弹窗期间用户已 Esc 作废
           if status != .authorized {
             SquirrelVoiceLog.write("语音识别权限状态：\(status.rawValue)")
             self.route(.final(text: "", status: "未授予语音识别权限"))
@@ -307,6 +325,7 @@ final class VoiceNativeCoordinator {
       guard let self else { return }
       let events = await session.start()
       for await event in events {
+        if self.cancelled { break }   // Esc 作废 → 退出事件循环，不再回填候选窗
         // 看门狗判据：任何转写事件（含 volatile/final/ended）都说明 analyzer 还在产出，
         // 松手后 finalize 期间 partial 会持续进来 → 不算卡死，继续等真正的 .ended。
         self.lastEventTime = Date()
@@ -381,6 +400,10 @@ final class VoiceNativeCoordinator {
   @MainActor
   private func processFinal() async {
     guard !finalInFlight else { return }
+    guard !cancelled else {
+      SquirrelVoiceLog.write("processFinal 跳过：Esc 已作废会话")
+      return
+    }
     finalInFlight = true
     let segments = segQueue.sync { finalSegments }
     let samples: [Float] = audioQueue.sync { accumulated16k }
@@ -476,6 +499,13 @@ final class VoiceNativeCoordinator {
   // MARK: - 事件路由（到激活输入控制器）
 
   private func route(_ event: VoiceNativeEvent) {
+    // Esc 作废闸门：取消前已排队的 partial/final 事件可能仍恢复执行，不得回填候选窗。
+    guard !cancelled else {
+      if case .partial(let t, _) = event {
+        SquirrelVoiceLog.write("route 忽略（Esc 已作废）.partial=\"\(t.prefix(30))\"")
+      }
+      return
+    }
     switch event {
     case .start:
       SquirrelVoiceLog.write("route .start")

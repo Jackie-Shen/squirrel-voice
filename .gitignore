@@ -25,3 +25,4 @@ package/*.xml
 .DS_Store
 # 注意：lib/ bin/ Frameworks/ data/plum/ data/opencc/ resources/models/ 是预构建依赖与模型
 # （合计约 50M），故意不忽略、随仓库提交，避免每次重新下载。
+.omo
