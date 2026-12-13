@@ -55,6 +55,10 @@ struct VoiceNativeHotkeyCombo: Equatable {
     guard let key = keyName else { return (nil, "缺少按键（如 option+grave）") }
     guard mods != [] else { return (nil, "至少需要一个修饰键（cmd/shift/option/ctrl）") }
     guard let code = keyCode(for: key) else { return (nil, "无法识别的按键：\(key)") }
+    // 仅 shift + 普通键 = 打大写字母/符号，会吞掉正常输入。
+    if mods == .maskShift, !(key.hasPrefix("f") && key.count > 1) {
+      return (nil, "仅 shift 会占用正常打字（大写/符号），请再加 cmd/option/ctrl")
+    }
 
     let display = Self.canonical(modifiers: mods, keyName: key)
     return (VoiceNativeHotkeyCombo(modifiers: mods, keyCode: code, display: display), nil)

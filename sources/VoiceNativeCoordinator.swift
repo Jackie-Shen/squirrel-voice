@@ -93,7 +93,7 @@ final class VoiceNativeCoordinator {
     speakerFilter.loadVoiceprint()
     if config.llmEnabled, !config.llmBaseUrl.isEmpty, !config.llmModel.isEmpty,
        let key = VoiceNativeCredentials.loadKey(), !key.isEmpty {
-      llmPolisher = VoiceNativeLLMPolisher(baseURL: config.llmBaseUrl, model: config.llmModel, apiKey: key, systemPrompt: config.llmPrompt)
+      llmPolisher = VoiceNativeLLMPolisher(baseURL: config.llmBaseUrl, model: config.llmModel, apiKey: key, systemPrompt: config.llmPrompt, extraParams: config.llmExtraParams)
       SquirrelVoiceLog.write("VoiceNative LLM 清洗启用：model=\(config.llmModel)")
     } else if config.llmEnabled {
       SquirrelVoiceLog.write("VoiceNative LLM enabled 但配置/key 缺失，降级为不清洗")
@@ -138,7 +138,7 @@ final class VoiceNativeCoordinator {
     // LLM polisher 按需重建
     if newCfg.llmEnabled, !newCfg.llmBaseUrl.isEmpty, !newCfg.llmModel.isEmpty,
        let key = VoiceNativeCredentials.loadKey(), !key.isEmpty {
-      llmPolisher = VoiceNativeLLMPolisher(baseURL: newCfg.llmBaseUrl, model: newCfg.llmModel, apiKey: key, systemPrompt: newCfg.llmPrompt)
+      llmPolisher = VoiceNativeLLMPolisher(baseURL: newCfg.llmBaseUrl, model: newCfg.llmModel, apiKey: key, systemPrompt: newCfg.llmPrompt, extraParams: newCfg.llmExtraParams)
       SquirrelVoiceLog.write("VoiceNative 配置已重载（LLM 启用）")
     } else {
       llmPolisher = nil
@@ -227,8 +227,15 @@ final class VoiceNativeCoordinator {
 
   /// IME 侧热键按下：切换录音状态（未在录 → 开始；在录 → 结束）。
   func imeHotkeyToggle() {
+    if isRecording, finalInFlight, !sessionStillActive() {
+      // 用户在 LLM 清洗期间已 Enter 提交原文：不必等清洗回来，直接作废旧会话开始新录音。
+      SquirrelVoiceLog.write("imeHotkeyToggle → 旧会话结果已提交，作废清洗并开始新录音")
+      cancelRecording()
+      beginRecording()
+      return
+    }
     if isRecording {
-      guard !finalInFlight else { return }   // 已在定稿中，忽略
+      guard !finalInFlight, !hasReleased else { return }   // 已松手/定稿中，忽略（防重复 endRecording 叠加看门狗）
       SquirrelVoiceLog.write("imeHotkeyToggle → 结束录音（切换模式）")
       endRecording()
     } else {
@@ -275,13 +282,14 @@ final class VoiceNativeCoordinator {
     lastEventTime = Date()
     endRecordingTime = Date.distantPast
 
+    let sid = sessionID
     AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
       guard let self else { return }
       if !granted {
         SquirrelVoiceLog.write("麦克风权限被拒")
         // route 里有 UI 操作，必须主线程（回调在后台线程）。
         DispatchQueue.main.async {
-          guard !self.cancelled else { return }   // 等权限弹窗期间用户已 Esc 作废
+          guard !self.cancelled, self.sessionID == sid else { return }   // 等权限弹窗期间用户已 Esc 作废
           self.route(.final(text: "", status: "未授予麦克风权限"))
           self.teardownSession()
         }
@@ -289,7 +297,7 @@ final class VoiceNativeCoordinator {
       }
       SFSpeechRecognizer.requestAuthorization { status in
         DispatchQueue.main.async {
-          guard !self.cancelled else { return }   // 等权限弹窗期间用户已 Esc 作废
+          guard !self.cancelled, self.sessionID == sid else { return }   // 等权限弹窗期间用户已 Esc 作废
           if status != .authorized {
             SquirrelVoiceLog.write("语音识别权限状态：\(status.rawValue)")
             self.route(.final(text: "", status: "未授予语音识别权限"))
@@ -363,10 +371,10 @@ final class VoiceNativeCoordinator {
     // 那几百毫秒里；立刻 stopRunning 会把这段尾音截断 → ASR 拿不到 → 最后几个字丢失。
     // 多采 400ms：补全尾音 + 给一点收尾静音让引擎有把握定稿最后一个词。期间 isRecording
     // 仍为 true，重复按热键会被 beginRecording 的 guard 挡住，不会开新会话。
-    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self] in
-      Task { [weak self] in
-        await self?.transcriberSession?.stop()
-      }
+    // 捕获本次会话对象：400ms 内若 Esc 作废并开了新会话，不能误停新会话。
+    let session = transcriberSession
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) {
+      Task { await session?.stop() }
     }
     // 智能兜底（看门狗）：松手后 analyzer finalize 可能慢（实测 ~6s，期间 partial 持续进来），
     // 但偶尔会真卡死（事件停流、.ended 永不来）。区分两者：
@@ -379,8 +387,10 @@ final class VoiceNativeCoordinator {
 
   /// 每秒检查一次：会话是否已结束 / 是否真卡死。主线程执行（与事件循环同 actor，无竞态）。
   private func scheduleFinalWatchdog() {
+    let sid = sessionID
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-      guard let self, self.isRecording else { return }   // 已定稿/新会话 → 停止看门狗
+      // 已定稿/新会话 → 停止看门狗（必须比对会话 ID：Esc 后立刻开的新会话也是 isRecording）
+      guard let self, self.isRecording, self.hasReleased, self.sessionID == sid else { return }
       let totalWait = Date().timeIntervalSince(self.endRecordingTime)
       let idle = Date().timeIntervalSince(self.lastEventTime)
       if totalWait > 5, idle > 3 {
@@ -405,6 +415,14 @@ final class VoiceNativeCoordinator {
       return
     }
     finalInFlight = true
+    let sid = sessionID
+    // await（声纹过滤 / LLM）期间用户可能 Esc 作废并立刻开新会话：此时本次结果
+    // 不得回填、更不能 teardown（会把新会话的麦克风/转写一起停掉）。
+    func superseded() -> Bool {
+      guard cancelled || sessionID != sid else { return false }
+      SquirrelVoiceLog.write("processFinal 结果作废：会话已取消或被新会话取代")
+      return true
+    }
     let segments = segQueue.sync { finalSegments }
     let samples: [Float] = audioQueue.sync { accumulated16k }
 
@@ -420,7 +438,9 @@ final class VoiceNativeCoordinator {
 
     // 说话人过滤（松手后离线）
     if config.speakerFilterEnabled, speakerFilter.hasVoiceprint, !samples.isEmpty {
-      if let result = await speakerFilter.myTimeRanges(fromAudio16k: samples) {
+      let filterResult = await speakerFilter.myTimeRanges(fromAudio16k: samples)
+      if superseded() { return }
+      if let result = filterResult {
         if !result.myRanges.isEmpty {
           // 有本人区间 → 只保留本人段（旁人段被剔除）
           let filtered = Self.filterSegments(segments, by: result.myRanges)
@@ -458,6 +478,7 @@ final class VoiceNativeCoordinator {
         SquirrelVoiceLog.write("LLM 清洗失败，回退原文：\(error.localizedDescription)")
         status = "清洗失败，已用原文"
       }
+      if superseded() { return }
       // 守卫：曾显示"清洗中"（hadIC）时，LLM 往返期间用户可能已 Enter 提交原文 /
       // Esc 丢弃（resetVoiceState 清空 voiceSessionId）。此时不能再刷面板，否则文本
       // 已提交、面板却又弹出来。无 IC（hadIC=false）不拦截，让末尾 route 正常缓存。

@@ -27,6 +27,8 @@ struct VoiceNativeConfig {
   var llmModel: String
   /// 自定义 LLM 清洗系统提示词；空 = 用 VoiceNativeLLMPolisher.defaultSystemPrompt。
   var llmPrompt: String
+  /// 额外 LLM 请求参数（JSON 对象字符串）；空 = 不附加。
+  var llmExtraParams: String
   /// 录音麦克风设备 UID；空 = 跟随系统默认输入设备。
   var audioDeviceUID: String
   /// 说话人过滤（FluidAudio 离线 diarization + 声纹匹配）开关。
@@ -39,6 +41,7 @@ struct VoiceNativeConfig {
     llmBaseUrl: "",
     llmModel: "",
     llmPrompt: "",
+    llmExtraParams: "",
     audioDeviceUID: "",
     speakerFilterEnabled: false
   )
@@ -50,6 +53,7 @@ struct VoiceNativeConfig {
     static let llmBaseUrl = "voice_native.llm_base_url"
     static let llmModel = "voice_native.llm_model"
     static let llmPrompt = "voice_native.llm_prompt"
+    static let llmExtraParams = "voice_native.llm_extra_params"
     static let audioDeviceUID = "voice_native.audio_device_uid"
     static let speakerFilterEnabled = "voice_native.speaker_filter_enabled"
   }
@@ -63,6 +67,7 @@ struct VoiceNativeConfig {
       llmBaseUrl: d.string(forKey: Key.llmBaseUrl) ?? "",
       llmModel: d.string(forKey: Key.llmModel) ?? "",
       llmPrompt: d.string(forKey: Key.llmPrompt) ?? "",
+      llmExtraParams: d.string(forKey: Key.llmExtraParams) ?? "",
       audioDeviceUID: d.string(forKey: Key.audioDeviceUID) ?? "",
       speakerFilterEnabled: d.object(forKey: Key.speakerFilterEnabled) as? Bool ?? false
     )
@@ -76,6 +81,7 @@ struct VoiceNativeConfig {
     d.set(llmBaseUrl, forKey: Key.llmBaseUrl)
     d.set(llmModel, forKey: Key.llmModel)
     d.set(llmPrompt, forKey: Key.llmPrompt)
+    d.set(llmExtraParams, forKey: Key.llmExtraParams)
     d.set(audioDeviceUID, forKey: Key.audioDeviceUID)
     d.set(speakerFilterEnabled, forKey: Key.speakerFilterEnabled)
   }
@@ -153,4 +159,151 @@ enum VoiceNativeEvent {
   case partial(text: String, confidence: Double?)
   case final(text: String, status: String?)
   case done
+}
+
+/// 输入法精简设置：关掉用不到的 Rime 方案 / 快捷键，避免误触切走。
+///
+/// Rime 部分写成 ~/Library/Rime/{default,rime_ice}.custom.yaml 补丁（带托管标记，
+/// 保存后重新部署生效）；发现同名但无标记的手写文件时拒绝覆盖。
+/// disableDeployHotkey 是前端开关（输入法菜单的 ⌃⌥` 重新部署），不涉及 Rime 文件。
+struct VoiceNativeRimeTweaks: Equatable {
+  /// 方案列表只保留 rime_ice（雾凇拼音全拼）。
+  var singleSchema = false
+  /// 屏蔽方案选单热键（F4 / Ctrl+` / Ctrl+Shift+`）。
+  var disableSwitcherHotkeys = false
+  /// 屏蔽 Ctrl+Shift+4 简繁切换，且新会话强制简体。
+  var lockSimplified = false
+  /// 屏蔽 Ctrl+Shift+3 中英标点切换。
+  var disablePunctToggle = false
+  /// 左 Shift 不再切换中英。
+  var disableShiftAsciiToggle = false
+  /// 屏蔽输入法菜单「重新部署」的 ⌃⌥` 快捷键（紧挨语音热键 ⌥`）。
+  var disableDeployHotkey = false
+
+  private enum Key {
+    static let singleSchema = "voice_native.rime.single_schema"
+    static let disableSwitcherHotkeys = "voice_native.rime.disable_switcher_hotkeys"
+    static let lockSimplified = "voice_native.rime.lock_simplified"
+    static let disablePunctToggle = "voice_native.rime.disable_punct_toggle"
+    static let disableShiftAsciiToggle = "voice_native.rime.disable_shift_ascii_toggle"
+    static let disableDeployHotkey = "voice_native.disable_deploy_hotkey"
+  }
+
+  static let managedMarker = "squirrel_voice_managed"
+
+  static func load() -> VoiceNativeRimeTweaks {
+    let d = UserDefaults.standard
+    return VoiceNativeRimeTweaks(
+      singleSchema: d.bool(forKey: Key.singleSchema),
+      disableSwitcherHotkeys: d.bool(forKey: Key.disableSwitcherHotkeys),
+      lockSimplified: d.bool(forKey: Key.lockSimplified),
+      disablePunctToggle: d.bool(forKey: Key.disablePunctToggle),
+      disableShiftAsciiToggle: d.bool(forKey: Key.disableShiftAsciiToggle),
+      disableDeployHotkey: d.bool(forKey: Key.disableDeployHotkey)
+    )
+  }
+
+  func save() {
+    let d = UserDefaults.standard
+    d.set(singleSchema, forKey: Key.singleSchema)
+    d.set(disableSwitcherHotkeys, forKey: Key.disableSwitcherHotkeys)
+    d.set(lockSimplified, forKey: Key.lockSimplified)
+    d.set(disablePunctToggle, forKey: Key.disablePunctToggle)
+    d.set(disableShiftAsciiToggle, forKey: Key.disableShiftAsciiToggle)
+    d.set(disableDeployHotkey, forKey: Key.disableDeployHotkey)
+  }
+
+  /// Rime 补丁是否相同（决定保存时要不要重新部署）。
+  func sameRimePatch(as other: VoiceNativeRimeTweaks) -> Bool {
+    var a = self, b = other
+    a.disableDeployHotkey = false
+    b.disableDeployHotkey = false
+    return a == b
+  }
+
+  /// rime-ice default.yaml 里启用的 key_binder 绑定（去掉被屏蔽的切换键后整体覆盖）。
+  private static let baseBindings = [
+    "{ when: composing, accept: Shift+Tab, send: Shift+Left }",
+    "{ when: composing, accept: Tab, send: Shift+Right }",
+    "{ when: composing, accept: Alt+Left, send: Shift+Left }",
+    "{ when: composing, accept: Alt+Right, send: Shift+Right }",
+    "{ when: has_menu, accept: minus, send: Page_Up }",
+    "{ when: has_menu, accept: equal, send: Page_Down }",
+  ]
+  private static let punctBindings = [
+    "{ when: always, toggle: ascii_punct, accept: Control+Shift+3 }",
+    "{ when: always, toggle: ascii_punct, accept: Control+Shift+numbersign }",
+  ]
+  private static let tradBindings = [
+    "{ when: always, toggle: traditionalization, accept: Control+Shift+4 }",
+    "{ when: always, toggle: traditionalization, accept: Control+Shift+dollar }",
+  ]
+  private static let keypadBindings = (0...9).map { "{ when: composing, accept: KP_\($0), send: \($0) }" } + [
+    "{ when: composing, accept: KP_Decimal, send: period }",
+    "{ when: composing, accept: KP_Multiply, send: asterisk }",
+    "{ when: composing, accept: KP_Add, send: plus }",
+    "{ when: composing, accept: KP_Subtract, send: minus }",
+    "{ when: composing, accept: KP_Divide, send: slash }",
+    "{ when: composing, accept: KP_Enter, send: Return }",
+  ]
+
+  private var defaultPatchLines: [String] {
+    var lines: [String] = []
+    if singleSchema { lines += ["  schema_list:", "    - schema: rime_ice"] }
+    if disableSwitcherHotkeys { lines.append("  switcher/hotkeys: []") }
+    if disableShiftAsciiToggle { lines.append("  ascii_composer/switch_key/Shift_L: noop") }
+    if lockSimplified {
+      // 不再记忆简繁状态，否则从方案选单切过一次繁体会被一直恢复。
+      lines.append("  switcher/save_options: [ascii_punct, emoji, full_shape, search_single_char]")
+    }
+    if lockSimplified || disablePunctToggle {
+      let bindings = Self.baseBindings
+        + (disablePunctToggle ? [] : Self.punctBindings)
+        + (lockSimplified ? [] : Self.tradBindings)
+        + Self.keypadBindings
+      lines.append("  key_binder/bindings:")
+      lines += bindings.map { "    - \($0)" }
+    }
+    return lines
+  }
+
+  private var schemaPatchLines: [String] {
+    // rime_ice.schema.yaml switches：@0 ascii_mode、@1 ascii_punct、@2 traditionalization。
+    lockSimplified ? ["  switches/@2/reset: 0"] : []
+  }
+
+  /// 写入 / 删除托管的补丁文件。返回错误描述；nil = 成功。
+  func writeRimeFiles(userDir: URL = SquirrelApp.userDir) -> String? {
+    let files = [("default.custom.yaml", defaultPatchLines), ("rime_ice.custom.yaml", schemaPatchLines)]
+    // 先整体检查再写，避免写一半。
+    for (name, lines) in files where !lines.isEmpty {
+      let url = userDir.appendingPathComponent(name)
+      if let old = try? String(contentsOf: url, encoding: .utf8), !old.contains(Self.managedMarker) {
+        return "~/Library/Rime/\(name) 是手写配置，未覆盖；请手动合并或移走后重试"
+      }
+    }
+    do {
+      try FileManager.default.createDirectory(at: userDir, withIntermediateDirectories: true)
+      for (name, lines) in files {
+        let url = userDir.appendingPathComponent(name)
+        if lines.isEmpty {
+          if let old = try? String(contentsOf: url, encoding: .utf8), old.contains(Self.managedMarker) {
+            try FileManager.default.removeItem(at: url)
+          }
+          continue
+        }
+        let content = """
+        # \(Self.managedMarker)：由 SquirrelVoice 设置页「输入法」生成，保存设置时会被覆盖。
+        # 需要手写补丁请先在设置页关掉对应开关，再删除本文件后自行编辑。
+        patch:
+        \(lines.joined(separator: "\n"))
+
+        """
+        try content.write(to: url, atomically: true, encoding: .utf8)
+      }
+      return nil
+    } catch {
+      return error.localizedDescription
+    }
+  }
 }

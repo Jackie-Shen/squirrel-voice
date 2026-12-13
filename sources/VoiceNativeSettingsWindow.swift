@@ -4,13 +4,15 @@
 //
 //  原生语音输入设置界面（替代原「用户设定...」打开文件夹的行为）。
 //
-//  分组：
-//  - 热键（可配置，格式 修饰键+按键，如 option+grave）
-//  - LLM 语义清洗（开关 + base_url + model + API key + 测试连通性）
+//  分页：
+//  - 语音输入（开关 + 热键 + 麦克风）
+//  - LLM 清洗（开关 + base_url + model + API key + 额外参数 + 提示词 + 测试连通性）
 //  - 说话人过滤（FluidAudio；开关 + 声纹注册/清除 + 状态）
+//  - 输入法（精简方案 / 屏蔽易误触的快捷键 / 隐藏繁体输入源）
 //
-//  配置存储：UserDefaults（voice_native.*）+ ~/.squirrelvoice/credentials.yaml（API key，600）。
-//  纯程序化布局（翻转视图），不依赖 xib/storyboard。
+//  配置存储：UserDefaults（voice_native.*）+ ~/.squirrelvoice/credentials.yaml（API key，600）
+//  + ~/Library/Rime/*.custom.yaml（输入法精简补丁，见 VoiceNativeRimeTweaks）。
+//  纯程序化 Auto Layout，不依赖 xib/storyboard。
 //
 
 import AppKit
@@ -20,46 +22,73 @@ private final class FlippedView: NSView {
   override var isFlipped: Bool { true }
 }
 
+/// 圆角卡片背景（跟随深浅色外观）。
+private final class CardView: NSView {
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    wantsLayer = true
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
+
+  override var wantsUpdateLayer: Bool { true }
+
+  override func updateLayer() {
+    layer?.cornerRadius = 10
+    layer?.borderWidth = 1
+    layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+    layer?.borderColor = NSColor.separatorColor.cgColor
+  }
+}
+
 final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
-  // LLM 区块
-  private var llmEnabledCheck: NSButton!
+  // 语音输入
+  private var voiceEnabledSwitch: NSSwitch!
+  private var hotkeyField: NSTextField!
+  private var micPopup: NSPopUpButton!
+
+  // LLM
+  private var llmEnabledSwitch: NSSwitch!
   private var llmBaseUrlField: NSTextField!
   private var llmModelField: NSTextField!
-  private var llmPromptField: NSTextField!
-  private var resetPromptButton: NSButton!
   private var llmKeyField: NSSecureTextField!
+  private var llmExtraParamsView: NSTextView!
+  private var llmPromptView: NSTextView!
   private var llmTestButton: NSButton!
   private var llmStatusLabel: NSTextField!
 
-  // 说话人过滤区块
-  private var speakerEnabledCheck: NSButton!
+  // 说话人过滤
+  private var speakerEnabledSwitch: NSSwitch!
   private var speakerStatusLabel: NSTextField!
   private var registerButton: NSButton!
-  private var clearSpeakerButton: NSButton!
 
-  // 热键
-  private var hotkeyField: NSTextField!
-
-  // 录音麦克风
-  private var micPopup: NSPopUpButton!
-  private var micRefreshButton: NSButton!
+  // 输入法精简
+  private var singleSchemaSwitch: NSSwitch!
+  private var disableSwitcherSwitch: NSSwitch!
+  private var lockSimplifiedSwitch: NSSwitch!
+  private var disablePunctToggleSwitch: NSSwitch!
+  private var disableShiftSwitch: NSSwitch!
+  private var disableDeployHotkeySwitch: NSSwitch!
+  private var hideHantSwitch: NSSwitch!
 
   // 通用
-  private var saveButton: NSButton!
   private var statusLabel: NSTextField!
+
+  private let labelWidth: CGFloat = 92
 
   init() {
     super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 640, height: 500),
-      styleMask: [.titled, .closable, .miniaturizable],
+      contentRect: NSRect(x: 0, y: 0, width: 720, height: 640),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered, defer: false
     )
-    title = "语音输入设置"
+    title = "SquirrelVoice 设置"
     isReleasedWhenClosed = false
+    contentMinSize = NSSize(width: 640, height: 520)
     delegate = self
-    center()
     installEditMenu()
     buildUI()
+    center()
     reload()
   }
 
@@ -117,205 +146,353 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
   // MARK: - UI 构建
 
   private func buildUI() {
-    guard let content = contentView else { return }
+    let tabView = NSTabView()
+    tabView.translatesAutoresizingMaskIntoConstraints = false
+    for (title, pane) in [("语音输入", buildVoicePane()), ("LLM 清洗", buildLLMPane()),
+                          ("说话人过滤", buildSpeakerPane()), ("输入法", buildInputMethodPane())] {
+      let item = NSTabViewItem(identifier: title)
+      item.label = title
+      item.view = pane
+      tabView.addTabViewItem(item)
+    }
 
-    let scroll = NSScrollView(frame: content.bounds)
-    scroll.autoresizingMask = [.width, .height]
-    scroll.hasVerticalScroller = true
-    scroll.drawsBackground = false
-
-    let form = FlippedView()
-    scroll.documentView = form
-
-    let leftMargin: CGFloat = 24
-    let labelWidth: CGFloat = 76
-    let fieldX = leftMargin + labelWidth
-    let fieldWidth: CGFloat = 230
-    let hintX = fieldX + fieldWidth + 12
-    let hintWidth: CGFloat = 640 - hintX - 20
-
-    var y: CGFloat = 20
-
-    // ── 热键（可配置）──
-    y = sectionTitle("热键（按一次开始，再按一次结束）", form: form, y: y, x: leftMargin)
-    let hotkeyLabel = makeLabel("快捷键", bold: false)
-    hotkeyLabel.frame = NSRect(x: leftMargin, y: y + 2, width: labelWidth, height: 20)
-    form.addSubview(hotkeyLabel)
-    hotkeyField = NSTextField(frame: NSRect(x: fieldX, y: y, width: fieldWidth, height: 24))
-    hotkeyField.font = NSFont.systemFont(ofSize: 12)
-    hotkeyField.placeholderString = "option+`"
-    form.addSubview(hotkeyField)
-    let hotkeyHint = makeHint("格式：修饰键+按键，如 option+`、ctrl+space、cmd+shift+f9。注意 cmd+` 被系统「切换窗口」菜单占用、收不到事件，勿用")
-    hotkeyHint.frame = NSRect(x: hintX, y: y, width: hintWidth, height: 32)
-    form.addSubview(hotkeyHint)
-    y += 32
-
-    // ── 录音麦克风 ──
-    y += 14
-    y = sectionTitle("录音麦克风", form: form, y: y, x: leftMargin)
-    let micLabel = makeLabel("设备", bold: false)
-    micLabel.frame = NSRect(x: leftMargin, y: y + 2, width: labelWidth, height: 20)
-    form.addSubview(micLabel)
-    micPopup = NSPopUpButton(frame: NSRect(x: fieldX, y: y - 2, width: fieldWidth, height: 28), pullsDown: false)
-    micPopup.font = NSFont.systemFont(ofSize: 12)
-    micPopup.target = self
-    micPopup.action = #selector(micChangedTapped)
-    form.addSubview(micPopup)
-    micRefreshButton = NSButton(title: "刷新列表", target: self, action: #selector(refreshMicsTapped))
-    micRefreshButton.bezelStyle = .rounded
-    micRefreshButton.frame = NSRect(x: fieldX + fieldWidth + 8, y: y - 2, width: 90, height: 28)
-    form.addSubview(micRefreshButton)
-    let micHint = makeHint("默认跟随 系统设置→声音→输入 的默认设备；指定设备拔线后自动回落系统默认。换设备后点「刷新列表」")
-    micHint.frame = NSRect(x: hintX + 100, y: y, width: hintWidth - 100, height: 32)
-    form.addSubview(micHint)
-    y += 34
-
-    // ── LLM 语义清洗 ──
-    y += 14
-    y = sectionTitle("LLM 语义清洗（云端 API）", form: form, y: y, x: leftMargin)
-
-    llmEnabledCheck = NSButton(checkboxWithTitle: "启用 LLM 清洗", target: nil, action: nil)
-    llmEnabledCheck.frame = NSRect(x: leftMargin, y: y, width: fieldWidth, height: 24)
-    form.addSubview(llmEnabledCheck)
-    y += 30
-
-    let baseUrlLabel = makeLabel("API 端点", bold: false)
-    baseUrlLabel.frame = NSRect(x: leftMargin, y: y + 2, width: labelWidth, height: 20)
-    form.addSubview(baseUrlLabel)
-    llmBaseUrlField = NSTextField(frame: NSRect(x: fieldX, y: y, width: fieldWidth, height: 24))
-    llmBaseUrlField.font = NSFont.systemFont(ofSize: 12)
-    llmBaseUrlField.placeholderString = "https://api.openai.com/v1"
-    form.addSubview(llmBaseUrlField)
-    let baseUrlHint = makeHint("OpenAI 兼容 base_url（不带末尾 /chat/completions）")
-    baseUrlHint.frame = NSRect(x: hintX, y: y, width: hintWidth, height: 32)
-    form.addSubview(baseUrlHint)
-    y += 32
-
-    let modelLabel = makeLabel("模型名", bold: false)
-    modelLabel.frame = NSRect(x: leftMargin, y: y + 2, width: labelWidth, height: 20)
-    form.addSubview(modelLabel)
-    llmModelField = NSTextField(frame: NSRect(x: fieldX, y: y, width: fieldWidth, height: 24))
-    llmModelField.font = NSFont.systemFont(ofSize: 12)
-    llmModelField.placeholderString = "gpt-4o-mini / deepseek-chat"
-    form.addSubview(llmModelField)
-    y += 32
-
-    // 清洗提示词（多行；空 = 内置默认）
-    let promptLabel = makeLabel("清洗提示词", bold: false)
-    promptLabel.frame = NSRect(x: leftMargin, y: y + 2, width: labelWidth, height: 20)
-    form.addSubview(promptLabel)
-    let promptWidth: CGFloat = 640 - fieldX - 24
-    llmPromptField = NSTextField(frame: NSRect(x: fieldX, y: y, width: promptWidth, height: 110))
-    llmPromptField.font = NSFont.systemFont(ofSize: 11)
-    llmPromptField.cell?.wraps = true
-    llmPromptField.cell?.isScrollable = false
-    llmPromptField.usesSingleLineMode = false
-    llmPromptField.maximumNumberOfLines = 0
-    llmPromptField.lineBreakMode = .byWordWrapping
-    form.addSubview(llmPromptField)
-    y += 114
-    let promptHint = makeHint("LLM system prompt，可直接修改；改坏了点「恢复默认」")
-    promptHint.frame = NSRect(x: fieldX, y: y, width: promptWidth - 110, height: 18)
-    form.addSubview(promptHint)
-    resetPromptButton = NSButton(title: "恢复默认", target: self, action: #selector(resetPromptTapped))
-    resetPromptButton.bezelStyle = .rounded
-    resetPromptButton.frame = NSRect(x: 640 - 24 - 100, y: y - 6, width: 100, height: 28)
-    form.addSubview(resetPromptButton)
-    y += 28
-
-    let keyLabel = makeLabel("API Key", bold: false)
-    keyLabel.frame = NSRect(x: leftMargin, y: y + 2, width: labelWidth, height: 20)
-    form.addSubview(keyLabel)
-    llmKeyField = NSSecureTextField(frame: NSRect(x: fieldX, y: y, width: fieldWidth, height: 24))
-    llmKeyField.font = NSFont.systemFont(ofSize: 12)
-    llmKeyField.placeholderString = "未设置（sk-...）"
-    form.addSubview(llmKeyField)
-    let keyHint = makeHint("存 ~/.squirrelvoice/credentials.yaml（600）；留空=保持不变")
-    keyHint.frame = NSRect(x: hintX, y: y, width: hintWidth, height: 32)
-    form.addSubview(keyHint)
-    y += 36
-
-    llmTestButton = NSButton(title: "测试连通性", target: self, action: #selector(testLlmTapped))
-    llmTestButton.bezelStyle = .rounded
-    llmTestButton.frame = NSRect(x: leftMargin, y: y, width: 110, height: 30)
-    form.addSubview(llmTestButton)
-
-    llmStatusLabel = makeLabel("", bold: false)
-    llmStatusLabel.frame = NSRect(x: leftMargin + 120, y: y + 5, width: 480, height: 20)
-    form.addSubview(llmStatusLabel)
-    y += 38
-
-    // ── 说话人过滤（FluidAudio）──
-    y += 14
-    y = sectionTitle("说话人过滤（FluidAudio 离线声纹）", form: form, y: y, x: leftMargin)
-
-    speakerEnabledCheck = NSButton(checkboxWithTitle: "启用说话人过滤", target: nil, action: nil)
-    speakerEnabledCheck.frame = NSRect(x: leftMargin, y: y, width: fieldWidth, height: 24)
-    form.addSubview(speakerEnabledCheck)
-    let speakerHint = makeHint("松手后离线 diarization，只保留本人语音（需先注册声纹）")
-    speakerHint.frame = NSRect(x: hintX, y: y, width: hintWidth, height: 32)
-    form.addSubview(speakerHint)
-    y += 30
-
-    speakerStatusLabel = makeLabel("…", bold: false)
-    speakerStatusLabel.frame = NSRect(x: leftMargin, y: y, width: 460, height: 20)
-    form.addSubview(speakerStatusLabel)
-    y += 28
-
-    registerButton = NSButton(title: "注册声纹", target: self, action: #selector(registerTapped))
-    registerButton.bezelStyle = .rounded
-    registerButton.frame = NSRect(x: leftMargin, y: y, width: 100, height: 30)
-    form.addSubview(registerButton)
-
-    clearSpeakerButton = NSButton(title: "清除声纹", target: self, action: #selector(clearSpeakerTapped))
-    clearSpeakerButton.bezelStyle = .rounded
-    clearSpeakerButton.frame = NSRect(x: leftMargin + 110, y: y, width: 100, height: 30)
-    form.addSubview(clearSpeakerButton)
-
-    let registerHint = makeHint("点「注册声纹」开始录音，说完点「停止录音」。不限时长，建议录 10s+（越长声纹越准）")
-    registerHint.frame = NSRect(x: leftMargin + 220, y: y + 5, width: hintWidth, height: 32)
-    form.addSubview(registerHint)
-    y += 38
-
-    // ── 保存 ──
-    y += 14
-    saveButton = NSButton(title: "保存", target: self, action: #selector(saveTapped))
+    statusLabel = NSTextField(labelWithString: "")
+    statusLabel.textColor = .secondaryLabelColor
+    statusLabel.lineBreakMode = .byTruncatingTail
+    statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    let saveButton = NSButton(title: "保存", target: self, action: #selector(saveTapped))
     saveButton.bezelStyle = .rounded
     saveButton.keyEquivalent = "\r"
-    saveButton.frame = NSRect(x: leftMargin, y: y, width: 120, height: 30)
-    form.addSubview(saveButton)
+    saveButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
+    saveButton.setContentHuggingPriority(.required, for: .horizontal)
+    let footer = NSStackView(views: [statusLabel, saveButton])
+    footer.orientation = .horizontal
+    footer.spacing = 12
+    footer.distribution = .fill
+    footer.translatesAutoresizingMaskIntoConstraints = false
 
-    statusLabel = makeLabel("", bold: false)
-    statusLabel.frame = NSRect(x: leftMargin + 130, y: y + 5, width: 460, height: 20)
-    form.addSubview(statusLabel)
-    y += 44
+    let root = NSView()
+    root.addSubview(tabView)
+    root.addSubview(footer)
+    NSLayoutConstraint.activate([
+      tabView.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+      tabView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+      tabView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+      footer.topAnchor.constraint(equalTo: tabView.bottomAnchor, constant: 12),
+      footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+      footer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+      footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+    ])
+    contentView = root
+  }
 
-    form.frame = NSRect(x: 0, y: 0, width: 640, height: max(y, 500))
-    content.addSubview(scroll)
+  private func buildVoicePane() -> NSView {
+    voiceEnabledSwitch = NSSwitch()
+    hotkeyField = makeTextField(placeholder: "option+`")
+    micPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    micPopup.target = self
+    micPopup.action = #selector(micChangedTapped)
+    let refresh = NSButton(title: "刷新", target: self, action: #selector(refreshMicsTapped))
+    refresh.bezelStyle = .rounded
+
+    return makePane([
+      makeSection("语音输入", rows: [
+        makeSwitchRow("启用语音输入", "关闭后不再拦截热键，按键全部交给拼音输入", voiceEnabledSwitch),
+        makeFormRow("快捷键", hotkeyField,
+                    hint: "按一次开始录音，再按一次结束。格式：修饰键+按键，如 option+`、ctrl+space、cmd+shift+f9。cmd+` 被系统「切换窗口」占用，勿用"),
+      ]),
+      makeSection("麦克风", rows: [
+        makeFormRow("输入设备", micPopup,
+                    hint: "选择后立即生效。默认跟随「系统设置 → 声音 → 输入」；指定设备拔掉后自动回落系统默认", trailing: refresh),
+      ]),
+      makeSection("操作说明", rows: [
+        makeNoteRow("录音中候选窗实时预览转写；Enter / 空格 / 数字 1 提交，Esc 丢弃；按其他键视为放弃语音、继续打字。"),
+      ]),
+    ])
+  }
+
+  private func buildLLMPane() -> NSView {
+    llmEnabledSwitch = NSSwitch()
+    llmBaseUrlField = makeTextField(placeholder: "https://api.openai.com/v1")
+    llmModelField = makeTextField(placeholder: "gpt-4o-mini / deepseek-chat / qwen-plus")
+    llmKeyField = NSSecureTextField()
+    llmKeyField.placeholderString = "未设置（sk-...）"
+    llmTestButton = NSButton(title: "测试连通性", target: self, action: #selector(testLlmTapped))
+    llmTestButton.bezelStyle = .rounded
+    llmStatusLabel = makeHint("")
+    let testRow = NSStackView(views: [llmTestButton, llmStatusLabel])
+    testRow.orientation = .horizontal
+    testRow.spacing = 10
+
+    let (extraScroll, extraView) = makeTextEditor(height: 64, monospaced: true)
+    llmExtraParamsView = extraView
+    let (promptScroll, promptView) = makeTextEditor(height: 200, monospaced: false)
+    llmPromptView = promptView
+    let resetPrompt = NSButton(title: "恢复默认", target: self, action: #selector(resetPromptTapped))
+    resetPrompt.bezelStyle = .rounded
+    resetPrompt.controlSize = .small
+
+    return makePane([
+      makeSection("LLM 语义清洗（OpenAI 兼容接口）", rows: [
+        makeSwitchRow("启用 LLM 清洗", "松手定稿后调用云端模型去口水词、补标点、修正术语；失败自动回退原文", llmEnabledSwitch),
+        makeFormRow("API 端点", llmBaseUrlField, hint: "base_url，不带末尾 /chat/completions"),
+        makeFormRow("模型名", llmModelField),
+        makeFormRow("API Key", llmKeyField, hint: "保存在 ~/.squirrelvoice/credentials.yaml（权限 600）；留空 = 保持不变"),
+        makeFormRow("", testRow),
+      ]),
+      makeSection("高级", rows: [
+        makeFormRow("额外参数", extraScroll,
+                    hint: "JSON 对象，合并进请求体（model / messages / stream 除外）。例：{\"enable_thinking\":false}；留空不附加",
+                    topAligned: true),
+        makeFormRow("清洗提示词", promptScroll,
+                    hint: "LLM system prompt，可直接修改；改坏了点「恢复默认」", trailingHint: resetPrompt,
+                    topAligned: true),
+      ]),
+    ])
+  }
+
+  private func buildSpeakerPane() -> NSView {
+    speakerEnabledSwitch = NSSwitch()
+    speakerStatusLabel = NSTextField(labelWithString: "…")
+    speakerStatusLabel.lineBreakMode = .byWordWrapping
+    speakerStatusLabel.maximumNumberOfLines = 0
+    registerButton = NSButton(title: "注册声纹", target: self, action: #selector(registerTapped))
+    registerButton.bezelStyle = .rounded
+    let clear = NSButton(title: "清除声纹", target: self, action: #selector(clearSpeakerTapped))
+    clear.bezelStyle = .rounded
+    let buttons = NSStackView(views: [registerButton, clear])
+    buttons.orientation = .horizontal
+    buttons.spacing = 8
+
+    return makePane([
+      makeSection("说话人过滤（FluidAudio 离线声纹）", rows: [
+        makeSwitchRow("启用说话人过滤", "松手后离线 diarization，只保留本人语音（需先注册声纹）", speakerEnabledSwitch),
+      ]),
+      makeSection("声纹", rows: [
+        makeFormRow("状态", speakerStatusLabel),
+        makeFormRow("", buttons,
+                    hint: "点「注册声纹」开始录音，说完点「停止录音」。不限时长，建议录 10s 以上（越长越准）"),
+      ]),
+    ])
+  }
+
+  private func buildInputMethodPane() -> NSView {
+    singleSchemaSwitch = NSSwitch()
+    disableSwitcherSwitch = NSSwitch()
+    lockSimplifiedSwitch = NSSwitch()
+    disablePunctToggleSwitch = NSSwitch()
+    disableShiftSwitch = NSSwitch()
+    disableDeployHotkeySwitch = NSSwitch()
+    hideHantSwitch = NSSwitch()
+
+    return makePane([
+      makeSection("输入方案", rows: [
+        makeSwitchRow("只保留「雾凇拼音」", "方案列表只留简体全拼，隐藏双拼 / 九键等其他方案", singleSchemaSwitch),
+        makeSwitchRow("禁用方案选单快捷键", "屏蔽 F4、Ctrl+`、Ctrl+Shift+`，不会再误触弹出方案菜单", disableSwitcherSwitch),
+      ]),
+      makeSection("容易误触的快捷键", rows: [
+        makeSwitchRow("锁定简体", "屏蔽 Ctrl+Shift+4 简繁切换，每次新输入会话都恢复简体", lockSimplifiedSwitch),
+        makeSwitchRow("禁用中英标点切换", "屏蔽 Ctrl+Shift+3", disablePunctToggleSwitch),
+        makeSwitchRow("禁用 Shift 切换中英", "左 Shift 不再切到英文模式（Caps Lock 仍可切换）", disableShiftSwitch),
+        makeSwitchRow("禁用「重新部署」快捷键", "屏蔽 Ctrl+Option+`（紧挨语音热键 option+`，误触会重新部署）；重新切换一次输入法后生效", disableDeployHotkeySwitch),
+      ]),
+      makeSection("系统输入源", rows: [
+        makeSwitchRow("隐藏「鼠须管 · 繁体」", "从系统输入法列表移除繁体模式，切换输入法时不会切到它", hideHantSwitch),
+      ]),
+      makeSection("说明", rows: [
+        makeNoteRow("方案和快捷键改动点「保存」后写入 ~/Library/Rime/default.custom.yaml、rime_ice.custom.yaml 并自动重新部署。若这两个文件是你手写的，不会被覆盖。"),
+      ]),
+    ])
   }
 
   // MARK: - 布局辅助
 
-  private func makeLabel(_ text: String, bold: Bool) -> NSTextField {
-    let l = NSTextField(labelWithString: text)
-    l.font = bold ? NSFont.boldSystemFont(ofSize: 13) : NSFont.systemFont(ofSize: 12)
-    return l
+  /// 一页：可滚动的纵向分组列表。
+  private func makePane(_ sections: [NSView]) -> NSView {
+    let stack = NSStackView(views: sections)
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 18
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    let doc = FlippedView()
+    doc.translatesAutoresizingMaskIntoConstraints = false
+    doc.addSubview(stack)
+    let scroll = NSScrollView()
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.drawsBackground = false
+    scroll.documentView = doc
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 14),
+      stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 14),
+      stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -14),
+      stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -14),
+      doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+      doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+      doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+    ])
+    for section in sections {
+      section.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    }
+    return scroll
   }
 
-  /// 右侧灰色注释：允许换行，避免长文本被截断。
+  /// 分组：小标题 + 圆角卡片，卡片内各行以细分隔线隔开。
+  private func makeSection(_ title: String, rows: [NSView]) -> NSView {
+    let header = NSTextField(labelWithString: title)
+    header.font = .systemFont(ofSize: 12, weight: .semibold)
+    header.textColor = .secondaryLabelColor
+
+    let inner = NSStackView()
+    inner.orientation = .vertical
+    inner.alignment = .leading
+    inner.spacing = 0
+    inner.translatesAutoresizingMaskIntoConstraints = false
+    for (i, row) in rows.enumerated() {
+      if i > 0 {
+        let sep = NSBox()
+        sep.boxType = .separator
+        inner.addArrangedSubview(sep)
+        sep.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+      }
+      inner.addArrangedSubview(row)
+      row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+    }
+    let card = CardView()
+    card.addSubview(inner)
+    NSLayoutConstraint.activate([
+      inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 2),
+      inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -2),
+      inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+      inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+    ])
+
+    let section = NSStackView(views: [header, card])
+    section.orientation = .vertical
+    section.alignment = .leading
+    section.spacing = 6
+    header.leadingAnchor.constraint(equalTo: section.leadingAnchor, constant: 4).isActive = true
+    card.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
+    return section
+  }
+
+  /// 「标题 + 说明 …… 开关」行（系统设置风格）。
+  private func makeSwitchRow(_ title: String, _ subtitle: String, _ toggle: NSSwitch) -> NSView {
+    let titleLabel = NSTextField(labelWithString: title)
+    titleLabel.font = .systemFont(ofSize: 13)
+    let texts = NSStackView(views: [titleLabel, makeHint(subtitle)])
+    texts.orientation = .vertical
+    texts.alignment = .leading
+    texts.spacing = 2
+    texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    toggle.setContentHuggingPriority(.required, for: .horizontal)
+    toggle.setContentCompressionResistancePriority(.required, for: .horizontal)
+    let row = NSStackView(views: [texts, toggle])
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 16
+    row.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
+    texts.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    toggle.trailingAnchor.constraint(equalTo: row.trailingAnchor).isActive = true
+    return row
+  }
+
+  /// 「左标签 | 控件（+ 右侧附加控件）/ 下方灰色说明」行。
+  private func makeFormRow(_ label: String, _ control: NSView, hint: String? = nil,
+                           trailing: NSView? = nil, trailingHint: NSView? = nil,
+                           topAligned: Bool = false) -> NSView {
+    let labelView = NSTextField(labelWithString: label)
+    labelView.font = .systemFont(ofSize: 13)
+    labelView.alignment = .right
+    labelView.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
+
+    var controlLine: NSView = control
+    if let trailing {
+      trailing.setContentHuggingPriority(.required, for: .horizontal)
+      let line = NSStackView(views: [control, trailing])
+      line.orientation = .horizontal
+      line.spacing = 8
+      controlLine = line
+    }
+    let right = NSStackView(views: [controlLine])
+    right.orientation = .vertical
+    right.alignment = .leading
+    right.spacing = 4
+    controlLine.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+    if hint != nil || trailingHint != nil {
+      var views: [NSView] = []
+      if let hint { views.append(makeHint(hint)) }
+      if let trailingHint {
+        trailingHint.setContentHuggingPriority(.required, for: .horizontal)
+        views.append(trailingHint)
+      }
+      let hintLine = NSStackView(views: views)
+      hintLine.orientation = .horizontal
+      hintLine.alignment = .top
+      hintLine.spacing = 8
+      right.addArrangedSubview(hintLine)
+      hintLine.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+    }
+
+    let row = NSStackView(views: [labelView, right])
+    row.orientation = .horizontal
+    row.alignment = topAligned ? .top : .firstBaseline
+    row.spacing = 12
+    row.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
+    right.trailingAnchor.constraint(equalTo: row.trailingAnchor).isActive = true
+    if topAligned {
+      // 文本编辑框没有基线：标签下移几像素与第一行文字对齐。
+      labelView.translatesAutoresizingMaskIntoConstraints = false
+      labelView.topAnchor.constraint(equalTo: right.topAnchor, constant: 4).isActive = true
+    }
+    return row
+  }
+
+  /// 卡片内的纯说明文字行。
+  private func makeNoteRow(_ text: String) -> NSView {
+    let row = NSStackView(views: [makeHint(text)])
+    row.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
+    return row
+  }
+
+  private func makeTextField(placeholder: String) -> NSTextField {
+    let field = NSTextField()
+    field.placeholderString = placeholder
+    field.font = .systemFont(ofSize: 13)
+    return field
+  }
+
+  /// 多行纯文本编辑框（关闭智能引号等替换，避免把 JSON 的 " 改成 “”）。
+  private func makeTextEditor(height: CGFloat, monospaced: Bool) -> (NSScrollView, NSTextView) {
+    let scroll = NSTextView.scrollableTextView()
+    scroll.borderType = .bezelBorder
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
+    let textView = scroll.documentView as! NSTextView
+    textView.font = monospaced
+      ? .monospacedSystemFont(ofSize: 12, weight: .regular)
+      : .systemFont(ofSize: 12)
+    textView.isRichText = false
+    textView.allowsUndo = true
+    textView.isAutomaticQuoteSubstitutionEnabled = false
+    textView.isAutomaticDashSubstitutionEnabled = false
+    textView.isAutomaticTextReplacementEnabled = false
+    textView.isAutomaticSpellingCorrectionEnabled = false
+    textView.isContinuousSpellCheckingEnabled = false
+    textView.textContainerInset = NSSize(width: 4, height: 6)
+    return (scroll, textView)
+  }
+
+  /// 灰色说明文字：自动换行。
   private func makeHint(_ text: String) -> NSTextField {
-    let l = makeLabel(text, bold: false)
-    l.textColor = NSColor.secondaryLabelColor
-    l.lineBreakMode = .byWordWrapping
-    l.maximumNumberOfLines = 0
+    let l = NSTextField(wrappingLabelWithString: text)
+    l.font = .systemFont(ofSize: 11)
+    l.textColor = .secondaryLabelColor
+    l.isSelectable = false
+    l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return l
-  }
-
-  private func sectionTitle(_ text: String, form: NSView, y: CGFloat, x: CGFloat) -> CGFloat {
-    let l = makeLabel(text, bold: true)
-    l.frame = NSRect(x: x, y: y, width: 590, height: 20)
-    form.addSubview(l)
-    return y + 30
   }
 
   // MARK: - 数据加载 / 保存
@@ -337,11 +514,11 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     }
     micPopup.selectItem(at: targetIndex)
     if !matched {
-      speakerStatusLabel.stringValue = "指定麦克风不在线，暂用系统默认"
+      statusLabel.stringValue = "指定麦克风不在线，暂用系统默认"
     }
   }
 
-  /// 下拉框一选即生效：立刻写入配置并 reload（语音输入、声纹注册都读这份配置，
+  /// 下拉框一选即生效：立刻写入配置并 reload（语音输入、声纹注册都读这份配置），
   /// 不再依赖点「保存」——避免"选了没保存 → 还在用系统默认"的坑。
   @objc private func micChangedTapped() {
     var cfg = VoiceNativeConfig.load()
@@ -353,30 +530,43 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
   }
 
   @objc private func refreshMicsTapped() {
-    populateMics(selectedUID: VoiceNativeConfig.load().audioDeviceUID)
     statusLabel.stringValue = "设备列表已刷新"
+    populateMics(selectedUID: VoiceNativeConfig.load().audioDeviceUID)
   }
 
   private func reload() {
+    statusLabel.stringValue = ""
     let cfg = VoiceNativeConfig.load()
+    voiceEnabledSwitch.state = cfg.enabled ? .on : .off
     // 显示规范化形式（grave → `），与保存后的回显一致。
     hotkeyField.stringValue = VoiceNativeHotkeyCombo.parse(cfg.hotkey).combo?.display ?? cfg.hotkey
     populateMics(selectedUID: cfg.audioDeviceUID)
-    llmEnabledCheck.state = cfg.llmEnabled ? .on : .off
+    llmEnabledSwitch.state = cfg.llmEnabled ? .on : .off
     llmBaseUrlField.stringValue = cfg.llmBaseUrl
     llmModelField.stringValue = cfg.llmModel
+    llmExtraParamsView.string = cfg.llmExtraParams
     // 框里直接显示当前生效的提示词：自定义为空时展示内置默认全文。
-    llmPromptField.stringValue = cfg.llmPrompt.isEmpty
+    llmPromptView.string = cfg.llmPrompt.isEmpty
       ? VoiceNativeLLMPolisher.defaultSystemPrompt : cfg.llmPrompt
-    speakerEnabledCheck.state = cfg.speakerFilterEnabled ? .on : .off
+    speakerEnabledSwitch.state = cfg.speakerFilterEnabled ? .on : .off
 
+    llmKeyField.stringValue = ""
     if let key = VoiceNativeCredentials.loadKey() {
       llmKeyField.placeholderString = "已设置（\(VoiceNativeCredentials.mask(key))）；留空保持不变"
     } else {
       llmKeyField.placeholderString = "未设置（sk-...）"
     }
 
-    refreshSpeakerStatus()
+    let tweaks = VoiceNativeRimeTweaks.load()
+    singleSchemaSwitch.state = tweaks.singleSchema ? .on : .off
+    disableSwitcherSwitch.state = tweaks.disableSwitcherHotkeys ? .on : .off
+    lockSimplifiedSwitch.state = tweaks.lockSimplified ? .on : .off
+    disablePunctToggleSwitch.state = tweaks.disablePunctToggle ? .on : .off
+    disableShiftSwitch.state = tweaks.disableShiftAsciiToggle ? .on : .off
+    disableDeployHotkeySwitch.state = tweaks.disableDeployHotkey ? .on : .off
+    hideHantSwitch.state = SquirrelInstaller().enabledModes().contains(.hant) ? .off : .on
+
+    if !isRecordingVoiceprint && !isRegistering { refreshSpeakerStatus() }
   }
 
   private func refreshSpeakerStatus() {
@@ -390,73 +580,129 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
   }
 
   @objc private func saveTapped() {
-    // 热键校验：无效则拒绝保存。
-    let hotkeyRaw = hotkeyField.stringValue.trimmingCharacters(in: .whitespaces)
-    let (combo, hotkeyErr) = VoiceNativeHotkeyCombo.parse(hotkeyRaw)
-    guard combo != nil else {
+    // 先做全部校验，任何一项不通过都不落盘，避免"存了一半"。
+    let hotkeyRaw = hotkeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let (parsedCombo, hotkeyErr) = VoiceNativeHotkeyCombo.parse(hotkeyRaw)
+    guard let combo = parsedCombo else {
       statusLabel.stringValue = "热键无效：\(hotkeyErr ?? "未知错误")"
       return
     }
-
-    var cfg = VoiceNativeConfig.load()
-    cfg.hotkey = combo!.display
-    cfg.audioDeviceUID = (micPopup.selectedItem?.representedObject as? String) ?? ""
-    cfg.llmEnabled = llmEnabledCheck.state == .on
-    cfg.llmBaseUrl = llmBaseUrlField.stringValue.trimmingCharacters(in: .whitespaces)
-    cfg.llmModel = llmModelField.stringValue.trimmingCharacters(in: .whitespaces)
-    // 与内置默认一致时存空串：继续跟随内置默认（将来默认升级自动受益）。
-    let promptText = llmPromptField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    cfg.llmPrompt = promptText == VoiceNativeLLMPolisher.defaultSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-      ? "" : promptText
-    cfg.speakerFilterEnabled = speakerEnabledCheck.state == .on
-    cfg.save()
-    hotkeyField.stringValue = combo!.display
-
-    let keyText = llmKeyField.stringValue.trimmingCharacters(in: .whitespaces)
+    let extraParamsText = llmExtraParamsView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let extraParamsError = VoiceNativeLLMPolisher.parseExtraParams(extraParamsText).1 {
+      statusLabel.stringValue = "额外参数 JSON 无效：\(extraParamsError)"
+      return
+    }
+    let keyText = llmKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     if !keyText.isEmpty {
       let (ok, err) = VoiceNativeCredentials.saveKey(keyText)
-      if ok {
-        llmKeyField.stringValue = ""
-        llmKeyField.placeholderString = "已设置（\(VoiceNativeCredentials.mask(keyText))）；留空保持不变"
-      } else {
+      guard ok else {
         statusLabel.stringValue = "API Key 保存失败：\(err ?? "")"
         return
       }
+      llmKeyField.stringValue = ""
+      llmKeyField.placeholderString = "已设置（\(VoiceNativeCredentials.mask(keyText))）；留空保持不变"
     }
 
-    // 通知协调器重新加载配置
-    NSApp.squirrelAppDelegate.voiceNative?.reloadConfig()
-    statusLabel.stringValue = "已保存"
+    var cfg = VoiceNativeConfig.load()
+    cfg.enabled = voiceEnabledSwitch.state == .on
+    cfg.hotkey = combo.display
+    cfg.audioDeviceUID = (micPopup.selectedItem?.representedObject as? String) ?? ""
+    cfg.llmEnabled = llmEnabledSwitch.state == .on
+    cfg.llmBaseUrl = llmBaseUrlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    cfg.llmModel = llmModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    cfg.llmExtraParams = extraParamsText
+    // 与内置默认一致时存空串：继续跟随内置默认（将来默认升级自动受益）。
+    let promptText = llmPromptView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+    cfg.llmPrompt = promptText == VoiceNativeLLMPolisher.defaultSystemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+      ? "" : promptText
+    cfg.speakerFilterEnabled = speakerEnabledSwitch.state == .on
+    cfg.save()
+    hotkeyField.stringValue = combo.display
+
+    // 通知协调器重新加载配置（开关语音输入即时生效）
+    let delegate = NSApp.squirrelAppDelegate
+    delegate.setVoiceNativeEnabled(cfg.enabled)
+    delegate.voiceNative?.reloadConfig()
+
+    var messages = ["已保存"]
+    if cfg.llmEnabled && (cfg.llmBaseUrl.isEmpty || cfg.llmModel.isEmpty || VoiceNativeCredentials.loadKey() == nil) {
+      messages.append("LLM 清洗缺端点/模型/Key，暂不生效")
+    }
+    if let imMessage = saveInputMethodTweaks() { messages.append(imMessage) }
+    statusLabel.stringValue = messages.joined(separator: "；")
+  }
+
+  /// 保存「输入法」页；返回附加状态文案。Rime 补丁有变化时写文件并重新部署。
+  private func saveInputMethodTweaks() -> String? {
+    var result: String?
+    let installer = SquirrelInstaller()
+    let hideHant = hideHantSwitch.state == .on
+    if hideHant == installer.enabledModes().contains(.hant) {
+      if hideHant { installer.disable(modes: [.hant]) } else { installer.enable(modes: [.hant]) }
+    }
+
+    let old = VoiceNativeRimeTweaks.load()
+    let tweaks = VoiceNativeRimeTweaks(
+      singleSchema: singleSchemaSwitch.state == .on,
+      disableSwitcherHotkeys: disableSwitcherSwitch.state == .on,
+      lockSimplified: lockSimplifiedSwitch.state == .on,
+      disablePunctToggle: disablePunctToggleSwitch.state == .on,
+      disableShiftAsciiToggle: disableShiftSwitch.state == .on,
+      disableDeployHotkey: disableDeployHotkeySwitch.state == .on
+    )
+    if !tweaks.sameRimePatch(as: old) {
+      if let err = tweaks.writeRimeFiles() {
+        return "输入法设置未生效：\(err)"
+      }
+      SquirrelVoiceLog.write("设置：输入法精简补丁已更新，重新部署")
+      NSApp.squirrelAppDelegate.deploy()
+      result = "输入法正在重新部署"
+    }
+    tweaks.save()
+    return result
   }
 
   @objc private func resetPromptTapped() {
-    llmPromptField.stringValue = VoiceNativeLLMPolisher.defaultSystemPrompt
+    llmPromptView.string = VoiceNativeLLMPolisher.defaultSystemPrompt
     statusLabel.stringValue = "已填入默认提示词（点「保存」生效）"
   }
 
   @objc private func testLlmTapped() {
-    llmTestButton.isEnabled = false
-    llmStatusLabel.stringValue = "正在测试连通性…"
-    let baseUrl = llmBaseUrlField.stringValue.trimmingCharacters(in: .whitespaces)
-    let model = llmModelField.stringValue.trimmingCharacters(in: .whitespaces)
-    let keyText = llmKeyField.stringValue.trimmingCharacters(in: .whitespaces)
+    let baseUrl = llmBaseUrlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let model = llmModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    let keyText = llmKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     let key = keyText.isEmpty ? (VoiceNativeCredentials.loadKey() ?? "") : keyText
+    let extraParamsText = llmExtraParamsView.string.trimmingCharacters(in: .whitespacesAndNewlines)
 
+    if let extraParamsError = VoiceNativeLLMPolisher.parseExtraParams(extraParamsText).1 {
+      setLLMStatus("额外参数 JSON 无效：\(extraParamsError)", ok: false)
+      return
+    }
     guard !baseUrl.isEmpty, !model.isEmpty, !key.isEmpty else {
-      llmStatusLabel.stringValue = "请先填写端点、模型和 API Key"
-      llmTestButton.isEnabled = true
+      setLLMStatus("请先填写端点、模型和 API Key", ok: false)
       return
     }
 
-    let polisher = VoiceNativeLLMPolisher(baseURL: baseUrl, model: model, apiKey: key)
+    llmTestButton.isEnabled = false
+    setLLMStatus("正在测试连通性…", ok: nil)
+    let polisher = VoiceNativeLLMPolisher(baseURL: baseUrl, model: model, apiKey: key, extraParams: extraParamsText)
     Task { @MainActor in
       let (ok, err, latency) = await polisher.testConnectivity()
       if ok {
-        llmStatusLabel.stringValue = "连接成功（延迟 \(latency ?? 0) ms）"
+        setLLMStatus("连接成功（延迟 \(latency ?? 0) ms）", ok: true)
       } else {
-        llmStatusLabel.stringValue = "连接失败：\(err ?? "未知错误")"
+        setLLMStatus("连接失败：\(err ?? "未知错误")", ok: false)
       }
       llmTestButton.isEnabled = true
+    }
+  }
+
+  private func setLLMStatus(_ text: String, ok: Bool?) {
+    llmStatusLabel.stringValue = text
+    switch ok {
+    case .some(true): llmStatusLabel.textColor = .systemGreen
+    case .some(false): llmStatusLabel.textColor = .systemRed
+    case .none: llmStatusLabel.textColor = .secondaryLabelColor
     }
   }
 
@@ -537,10 +783,10 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     guard alert.runModal() == .alertFirstButtonReturn else { return }
     let filter = VoiceNativeSpeakerFilter()
     filter.clearVoiceprint()
+    // 协调器内存里还缓存着旧声纹，必须重载，否则清除后仍按旧声纹过滤。
+    NSApp.squirrelAppDelegate.voiceNative?.reloadConfig()
     speakerStatusLabel.stringValue = "声纹已清除"
   }
-
-  /// 录 3 秒 mono Float 音频（用 AVAudioEngine，macOS 无 AVAudioSession）。
 }
 
 /// 声纹录音器：手动控制开始/停止，累积 16kHz mono 采样。

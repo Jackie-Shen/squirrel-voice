@@ -55,7 +55,11 @@ final class VoiceNativeSpeakerFilter {
   /// 从磁盘加载声纹（启动时调用）。版本不符（旧版错误采样率）→ 作废，需重新注册。
   func loadVoiceprint() {
     let url = Self.voiceprintURL()
-    guard let data = try? Data(contentsOf: url) else { return }
+    // 文件不存在（已清除）也要清掉内存里的旧声纹，否则 reload 后仍按旧声纹过滤。
+    guard let data = try? Data(contentsOf: url) else {
+      stateQueue.sync { myEmbedding = nil }
+      return
+    }
     // 新格式：{ version, embedding }
     if let fp = try? JSONDecoder().decode(VoiceprintFile.self, from: data) {
       if fp.version == Self.currentVoiceprintVersion {

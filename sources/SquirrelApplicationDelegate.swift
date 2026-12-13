@@ -125,6 +125,17 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
     settingsWindow?.orderFrontRegardless()
   }
 
+  /// VoiceNative：设置页开关语音输入（即时生效，无需重启输入法）。
+  func setVoiceNativeEnabled(_ enabled: Bool) {
+    if enabled {
+      if voiceNative == nil { voiceNative = VoiceNativeCoordinator.start(delegate: self) }
+    } else if voiceNative != nil {
+      if let ic = activeInputController, ic.voiceActive { ic.voiceDiscard() }
+      voiceNative?.cancelRecording()
+      voiceNative = nil
+    }
+  }
+
   func checkForUpdates() {
     if updateController.updater.canCheckForUpdates {
       print("Checking for updates")

@@ -343,6 +343,10 @@ final class SquirrelInputController: IMKInputController {
     let deploy = NSMenuItem(title: NSLocalizedString("Deploy", comment: "Menu item"), action: #selector(deploy), keyEquivalent: "`")
     deploy.target = self
     deploy.keyEquivalentModifierMask = [.control, .option]
+    // VoiceNative：⌃⌥` 紧挨语音热键 ⌥`，可在设置里屏蔽，防误触重新部署。
+    if VoiceNativeRimeTweaks.load().disableDeployHotkey {
+      deploy.keyEquivalent = ""
+    }
     let sync = NSMenuItem(title: NSLocalizedString("Sync user data", comment: "Menu item"), action: #selector(syncUserData), keyEquivalent: "")
     sync.target = self
     let logDir = NSMenuItem(title: NSLocalizedString("Logs...", comment: "Menu item"), action: #selector(openLogFolder), keyEquivalent: "")

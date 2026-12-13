@@ -26,47 +26,95 @@ final class VoiceNativeLLMPolisher {
   private let session: URLSession
   /// 实际使用的系统提示词（配置覆盖为空时用 defaultSystemPrompt）。
   private let systemPrompt: String
+  /// 用户配置的额外请求参数（JSON 对象解析结果）。
+  private let extraParams: [String: Any]
   /// 上下文窗口：最近 N 条【已成功提交】文本（仅提交成功的才写入，防脏文本污染）。
   private var context: [String] = []
+  /// addCommitted 在主线程写、clean 在并发执行器读，需加锁。
+  private let contextLock = NSLock()
   private let maxContextTurns = 3
+  /// 请求结构必需字段由程序控制，不允许额外参数覆盖。
+  private static let managedRequestKeys: Set<String> = ["model", "messages", "stream"]
 
-  init(baseURL: String, model: String, apiKey: String, timeoutS: Double = 10.0, systemPrompt: String? = nil) {
-    self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+  init(baseURL: String, model: String, apiKey: String, timeoutS: Double = 10.0, systemPrompt: String? = nil, extraParams: String? = nil) {
+    var trimmedBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    while trimmedBaseURL.hasSuffix("/") { trimmedBaseURL.removeLast() }
+    self.baseURL = trimmedBaseURL
     self.model = model
     self.apiKey = apiKey
     self.timeoutS = timeoutS
     let custom = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     self.systemPrompt = custom.isEmpty ? Self.defaultSystemPrompt : custom
+    let (parsedExtraParams, extraParamsError) = Self.parseExtraParams(extraParams)
+    self.extraParams = parsedExtraParams
+    if let extraParamsError {
+      SquirrelVoiceLog.write("LLM 额外参数 JSON 无效，已忽略：\(extraParamsError)")
+    }
     let cfg = URLSessionConfiguration.ephemeral
     cfg.timeoutIntervalForRequest = timeoutS
     cfg.timeoutIntervalForResource = timeoutS + 5
     self.session = URLSession(configuration: cfg)
   }
 
+  /// 解析额外请求参数 JSON。空串合法；返回 (参数, 错误)，顶层非对象或语法错误时 error 非空。
+  static func parseExtraParams(_ raw: String?) -> ([String: Any], String?) {
+    let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !text.isEmpty else { return ([:], nil) }
+    guard let data = text.data(using: .utf8) else { return ([:], "不是合法 UTF-8") }
+    do {
+      let obj = try JSONSerialization.jsonObject(with: data)
+      guard let dict = obj as? [String: Any] else {
+        return ([:], "顶层必须是 JSON 对象，例如 {\"enable_thinking\":false}")
+      }
+      return (dict, nil)
+    } catch {
+      return ([:], error.localizedDescription)
+    }
+  }
+
+  /// 合并额外参数；结构化字段（model/messages/stream）始终由程序控制。
+  private func applyExtraParams(to body: inout [String: Any]) {
+    for (key, value) in extraParams where !Self.managedRequestKeys.contains(key) {
+      body[key] = value
+    }
+  }
+
+  /// 构造 /chat/completions 请求；端点非法时抛错（不能强解包：输入法进程崩溃代价太大）。
+  private func makeRequest() throws -> URLRequest {
+    guard let url = URL(string: "\(baseURL)/chat/completions"),
+          let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host != nil else {
+      throw PolishError(message: "API 端点无效：\(baseURL)")
+    }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.timeoutInterval = timeoutS
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+    return request
+  }
+
   /// 记录一条成功提交的文本进上下文窗口。
   func addCommitted(_ text: String) {
     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !t.isEmpty else { return }
+    contextLock.lock()
+    defer { contextLock.unlock() }
     context.append(t)
     if context.count > maxContextTurns { context.removeFirst(context.count - maxContextTurns) }
   }
 
   /// 清洗 ASR 原始文本。返回清洗后纯文本；空串 = 判定无有效内容（调用方回退原文）。
   func clean(_ rawText: String) async throws -> String {
-    let messages = Self.buildMessages(rawText: rawText, context: context, systemPrompt: systemPrompt)
+    let contextSnapshot = contextLock.withLock { context }
+    let messages = Self.buildMessages(rawText: rawText, context: contextSnapshot, systemPrompt: systemPrompt)
     var body: [String: Any] = [
       "model": model,
       "messages": messages,
       "temperature": 0.0,
       "stream": false,
-      // Qwen3 思考模式关闭（DashScope 参数，其他 OpenAI 兼容服务忽略未知字段）
-      "enable_thinking": false,
     ]
-    var request = URLRequest(url: URL(string: "\(baseURL)/chat/completions")!)
-    request.httpMethod = "POST"
-    request.timeoutInterval = timeoutS
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+    applyExtraParams(to: &body)
+    var request = try makeRequest()
     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
     let (data, response) = try await session.data(for: request)
@@ -88,17 +136,14 @@ final class VoiceNativeLLMPolisher {
   func testConnectivity() async -> (Bool, String?, Int?) {
     let start = Date()
     do {
-      var request = URLRequest(url: URL(string: "\(baseURL)/chat/completions")!)
-      request.httpMethod = "POST"
-      request.timeoutInterval = timeoutS
-      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-      let body: [String: Any] = [
+      var request = try makeRequest()
+      var body: [String: Any] = [
         "model": model,
         "messages": [["role": "user", "content": "hi"]],
         "max_tokens": 1,
         "stream": false,
       ]
+      applyExtraParams(to: &body)
       request.httpBody = try JSONSerialization.data(withJSONObject: body)
       let (data, response) = try await session.data(for: request)
       let latency = Int(Date().timeIntervalSince(start) * 1000)
