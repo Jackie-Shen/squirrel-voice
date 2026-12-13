@@ -122,6 +122,23 @@ make install-debug
 
 改代码后重复执行即可热替换；声纹/配置在 `~/.squirrelvoice/`，不受影响。
 
+### 方式 B2：开发安装·用户级（make install-user，免管理员）
+
+```bash
+make install-user
+# = make release + 覆盖 ~/Library/Input Methods/Squirrel.app + postinstall-user
+# 全程不需要 sudo/管理员密码；TCC 副本放 ~/Applications（而非 /Applications）
+```
+
+注意：若之前用 pkg 或 `make install-release` 装过**系统级**副本，需先一次性删除
+（这是最后一次需要管理员权限的操作）：
+
+```bash
+sudo rm -rf "/Library/Input Methods/Squirrel.app" /Applications/Squirrel.app
+```
+
+两份相同 bundle id 的输入法会冲突，`make install-user` 检测到系统级副本存在时会拒绝安装。
+
 ### 方式 C：干净系统 DMG 安装测试清单
 
 拿一台没装过的 macOS 26 (arm64) 机器，按此流程验收：

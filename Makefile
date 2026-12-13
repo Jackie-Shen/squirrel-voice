@@ -164,7 +164,7 @@ archive: package package/sign_update
 DSTROOT = /Library/Input Methods
 SQUIRREL_APP_ROOT = $(DSTROOT)/Squirrel.app
 
-.PHONY: permission-check install-debug install-release
+.PHONY: permission-check install-debug install-release install-user
 
 permission-check:
 	[ -w "$(DSTROOT)" ] && [ -w "$(SQUIRREL_APP_ROOT)" ] || sudo chown -R ${USER} "$(DSTROOT)"
@@ -173,6 +173,19 @@ install-debug: debug permission-check
 	rm -rf "$(SQUIRREL_APP_ROOT)"
 	cp -R $(DERIVED_DATA_PATH)/Build/Products/Debug/Squirrel.app "$(DSTROOT)"
 	DSTROOT="$(DSTROOT)" RIME_NO_PREBUILD=1 bash scripts/postinstall
+
+install-user: release
+	@echo "==> 用户级安装（免管理员权限）"
+	if [ -d "/Library/Input Methods/Squirrel.app" ]; then \
+		echo "警告：系统级副本 /Library/Input Methods/Squirrel.app 仍存在！"; \
+		echo "两份相同 bundle id 的输入法会冲突。请执行一次："; \
+		echo "  sudo rm -rf \"/Library/Input Methods/Squirrel.app\" /Applications/Squirrel.app"; \
+		exit 1; \
+	fi
+	mkdir -p "$$HOME/Library/Input Methods"
+	rm -rf "$$HOME/Library/Input Methods/Squirrel.app"
+	cp -R $(DERIVED_DATA_PATH)/Build/Products/Release/Squirrel.app "$$HOME/Library/Input Methods/"
+	RIME_NO_PREBUILD=1 bash scripts/postinstall-user
 
 install-release: release permission-check
 	rm -rf "$(SQUIRREL_APP_ROOT)"

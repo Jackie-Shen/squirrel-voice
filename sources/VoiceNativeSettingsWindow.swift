@@ -2,13 +2,10 @@
 //  VoiceNativeSettingsWindow.swift
 //  Squirrel (SquirrelVoice fork)
 //
-//  原生语音输入设置界面（替代原「用户设定...」打开文件夹的行为）。
-//
-//  分页：
-//  - 语音输入（开关 + 热键 + 麦克风）
-//  - LLM 清洗（开关 + base_url + model + API key + 额外参数 + 提示词 + 测试连通性）
-//  - 说话人过滤（FluidAudio；开关 + 声纹注册/清除 + 状态）
-//  - 输入法（精简方案 / 屏蔽易误触的快捷键 / 隐藏繁体输入源）
+//  设置界面，仿 macOS「系统设置」：
+//  - 左侧边栏：彩色图标 + 页面名（语音输入 / LLM 清洗 / 说话人过滤 / 输入法）
+//  - 右侧详情：大图标头部卡片 + 分组圆角卡片（行内左标题、右控件）+ 灰色脚注
+//  - 底部固定：状态栏 + 保存按钮
 //
 //  配置存储：UserDefaults（voice_native.*）+ ~/.squirrelvoice/credentials.yaml（API key，600）
 //  + ~/Library/Rime/*.custom.yaml（输入法精简补丁，见 VoiceNativeRimeTweaks）。
@@ -20,6 +17,22 @@ import AVFoundation
 
 private final class FlippedView: NSView {
   override var isFlipped: Bool { true }
+}
+
+/// 窗口内容背景（跟随深浅色外观；离屏渲染时系统不替我们画窗口底色，必须自己填）。
+private final class BackgroundView: NSView {
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    wantsLayer = true
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) 未实现") }
+
+  override var wantsUpdateLayer: Bool { true }
+
+  override func updateLayer() {
+    layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+  }
 }
 
 /// 圆角卡片背景（跟随深浅色外观）。
@@ -35,7 +48,7 @@ private final class CardView: NSView {
 
   override func updateLayer() {
     layer?.cornerRadius = 10
-    layer?.borderWidth = 1
+    layer?.borderWidth = 0.5
     layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
     layer?.borderColor = NSColor.separatorColor.cgColor
   }
@@ -74,17 +87,32 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
   // 通用
   private var statusLabel: NSTextField!
 
-  private let labelWidth: CGFloat = 92
+  // MARK: - 页面结构
+
+  private struct SidebarEntry {
+    let title: String
+    let symbol: String
+    let color: NSColor
+  }
+  private let sidebarEntries: [SidebarEntry] = [
+    SidebarEntry(title: "语音输入", symbol: "mic.fill", color: .systemBlue),
+    SidebarEntry(title: "LLM 清洗", symbol: "sparkles", color: .systemPurple),
+    SidebarEntry(title: "说话人过滤", symbol: "person.wave.2.fill", color: .systemOrange),
+    SidebarEntry(title: "输入法", symbol: "keyboard", color: .systemGray),
+  ]
+  private var panes: [NSView] = []
+  private var paneContainer: NSView!
+  private var sidebarTable: NSTableView!
 
   init() {
     super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 720, height: 640),
+      contentRect: NSRect(x: 0, y: 0, width: 820, height: 620),
       styleMask: [.titled, .closable, .miniaturizable, .resizable],
       backing: .buffered, defer: false
     )
     title = "SquirrelVoice 设置"
     isReleasedWhenClosed = false
-    contentMinSize = NSSize(width: 640, height: 520)
+    contentMinSize = NSSize(width: 720, height: 520)
     delegate = self
     installEditMenu()
     buildUI()
@@ -146,18 +174,15 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
   // MARK: - UI 构建
 
   private func buildUI() {
-    let tabView = NSTabView()
-    tabView.translatesAutoresizingMaskIntoConstraints = false
-    for (title, pane) in [("语音输入", buildVoicePane()), ("LLM 清洗", buildLLMPane()),
-                          ("说话人过滤", buildSpeakerPane()), ("输入法", buildInputMethodPane())] {
-      let item = NSTabViewItem(identifier: title)
-      item.label = title
-      item.view = pane
-      tabView.addTabViewItem(item)
-    }
+    panes = [buildVoicePane(), buildLLMPane(), buildSpeakerPane(), buildInputMethodPane()]
+
+    // ── 详情区：页面容器 + 底部保存栏 ──
+    paneContainer = NSView()
+    paneContainer.translatesAutoresizingMaskIntoConstraints = false
 
     statusLabel = NSTextField(labelWithString: "")
     statusLabel.textColor = .secondaryLabelColor
+    statusLabel.font = .systemFont(ofSize: 12)
     statusLabel.lineBreakMode = .byTruncatingTail
     statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -166,64 +191,134 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     saveButton.keyEquivalent = "\r"
     saveButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
     saveButton.setContentHuggingPriority(.required, for: .horizontal)
+    let sep = NSBox()
+    sep.boxType = .separator
+    sep.translatesAutoresizingMaskIntoConstraints = false
     let footer = NSStackView(views: [statusLabel, saveButton])
     footer.orientation = .horizontal
     footer.spacing = 12
     footer.distribution = .fill
+    footer.edgeInsets = NSEdgeInsets(top: 8, left: 20, bottom: 10, right: 20)
     footer.translatesAutoresizingMaskIntoConstraints = false
 
-    let root = NSView()
-    root.addSubview(tabView)
-    root.addSubview(footer)
+    let detail = BackgroundView()
+    detail.addSubview(paneContainer)
+    detail.addSubview(sep)
+    detail.addSubview(footer)
     NSLayoutConstraint.activate([
-      tabView.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
-      tabView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-      tabView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-      footer.topAnchor.constraint(equalTo: tabView.bottomAnchor, constant: 12),
-      footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-      footer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-      footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+      paneContainer.topAnchor.constraint(equalTo: detail.topAnchor),
+      paneContainer.leadingAnchor.constraint(equalTo: detail.leadingAnchor),
+      paneContainer.trailingAnchor.constraint(equalTo: detail.trailingAnchor),
+      paneContainer.bottomAnchor.constraint(equalTo: sep.topAnchor),
+      sep.leadingAnchor.constraint(equalTo: detail.leadingAnchor),
+      sep.trailingAnchor.constraint(equalTo: detail.trailingAnchor),
+      sep.bottomAnchor.constraint(equalTo: footer.topAnchor),
+      footer.leadingAnchor.constraint(equalTo: detail.leadingAnchor),
+      footer.trailingAnchor.constraint(equalTo: detail.trailingAnchor),
+      footer.bottomAnchor.constraint(equalTo: detail.bottomAnchor),
     ])
-    contentView = root
+
+    // ── 侧边栏 ──
+    sidebarTable = NSTableView()
+    sidebarTable.headerView = nil
+    sidebarTable.style = .sourceList
+    sidebarTable.selectionHighlightStyle = .sourceList
+    sidebarTable.rowSizeStyle = .custom
+    sidebarTable.rowHeight = 32
+    sidebarTable.intercellSpacing = NSSize(width: 0, height: 2)
+    sidebarTable.dataSource = self
+    sidebarTable.delegate = self
+    let column = NSTableColumn(identifier: .init("sidebar"))
+    sidebarTable.addTableColumn(column)
+    let sidebarScroll = NSScrollView()
+    sidebarScroll.documentView = sidebarTable
+    sidebarScroll.hasVerticalScroller = true
+    sidebarScroll.autohidesScrollers = true
+    sidebarScroll.drawsBackground = false
+
+    // ── 分栏 ──
+    let sidebarItem = NSSplitViewItem(sidebarWithViewController: NSViewController())
+    sidebarItem.viewController.view = sidebarScroll
+    sidebarItem.minimumThickness = 190
+    sidebarItem.maximumThickness = 230
+    sidebarItem.canCollapse = false
+    let detailItem = NSSplitViewItem(viewController: NSViewController())
+    detailItem.viewController.view = detail
+    detailItem.minimumThickness = 500
+    let splitVC = NSSplitViewController()
+    splitVC.addSplitViewItem(sidebarItem)
+    splitVC.addSplitViewItem(detailItem)
+    contentViewController = splitVC
+
+    // 工具栏（unified 样式，标题压进工具栏区，接近系统设置）
+    let toolbar = NSToolbar()
+    toolbar.showsBaselineSeparator = false
+    self.toolbar = toolbar
+    toolbarStyle = .unified
+
+    sidebarTable.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    selectPane(0)
   }
+
+  /// 切换详情页：paneContainer 一次只装一个滚动页面。
+  private func selectPane(_ index: Int) {
+    guard index >= 0, index < panes.count else { return }
+    paneContainer.subviews.forEach { $0.removeFromSuperview() }
+    let pane = panes[index]
+    pane.translatesAutoresizingMaskIntoConstraints = false
+    paneContainer.addSubview(pane)
+    NSLayoutConstraint.activate([
+      pane.topAnchor.constraint(equalTo: paneContainer.topAnchor),
+      pane.leadingAnchor.constraint(equalTo: paneContainer.leadingAnchor),
+      pane.trailingAnchor.constraint(equalTo: paneContainer.trailingAnchor),
+      pane.bottomAnchor.constraint(equalTo: paneContainer.bottomAnchor),
+    ])
+  }
+
+  // MARK: - 各页面内容
 
   private func buildVoicePane() -> NSView {
     voiceEnabledSwitch = NSSwitch()
+    voiceEnabledSwitch.controlSize = .small
     hotkeyField = makeTextField(placeholder: "option+`")
     micPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     micPopup.target = self
     micPopup.action = #selector(micChangedTapped)
+    let micWidth = NSLayoutConstraint(item: micPopup, attribute: .width, relatedBy: .equal,
+                                      toItem: nil, attribute: .notAnAttribute, multiplier: 1, constant: 240)
+    micWidth.isActive = true
     let refresh = NSButton(title: "刷新", target: self, action: #selector(refreshMicsTapped))
     refresh.bezelStyle = .rounded
+    refresh.controlSize = .small
+    let micControls = NSStackView(views: [refresh, micPopup])
+    micControls.orientation = .horizontal
+    micControls.spacing = 8
 
-    return makePane([
-      makeSection("语音输入", rows: [
-        makeSwitchRow("启用语音输入", "关闭后不再拦截热键，按键全部交给拼音输入", voiceEnabledSwitch),
-        makeFormRow("快捷键", hotkeyField,
-                    hint: "按一次开始录音，再按一次结束。格式：修饰键+按键，如 option+`、ctrl+space、cmd+shift+f9。cmd+` 被系统「切换窗口」占用，勿用"),
-      ]),
-      makeSection("麦克风", rows: [
-        makeFormRow("输入设备", micPopup,
-                    hint: "选择后立即生效。默认跟随「系统设置 → 声音 → 输入」；指定设备拔掉后自动回落系统默认", trailing: refresh),
-      ]),
-      makeSection("操作说明", rows: [
-        makeNoteRow("录音中候选窗实时预览转写；Enter / 空格 / 数字 1 提交，Esc 丢弃；按其他键视为放弃语音、继续打字。"),
-      ]),
+    return makePane(headerCard: makeHeaderCard(
+      symbol: "mic.fill", color: .systemBlue, title: "语音输入",
+      desc: "按热键开始录音、再按结束，转写文本显示在候选窗。Enter / 空格 / 数字 1 提交，Esc 丢弃。"), groups: [
+      makeGroup(rows: [
+        makeControlRow("启用语音输入", subtitle: "关闭后不再拦截热键，按键全部交给拼音输入", control: voiceEnabledSwitch),
+        makeControlRow("快捷键", control: hotkeyField),
+      ], footer: "按一次开始录音，再按一次结束。格式：修饰键+按键，如 option+`、ctrl+space、cmd+shift+f9。cmd+` 被系统「切换窗口」占用，勿用。"),
+      makeGroup(header: "麦克风", rows: [
+        makeControlRow("输入设备", control: micControls),
+      ], footer: "选择后立即生效。默认跟随「系统设置 → 声音 → 输入」；指定设备拔掉后自动回落系统默认。"),
     ])
   }
 
   private func buildLLMPane() -> NSView {
     llmEnabledSwitch = NSSwitch()
+    llmEnabledSwitch.controlSize = .small
     llmBaseUrlField = makeTextField(placeholder: "https://api.openai.com/v1")
     llmModelField = makeTextField(placeholder: "gpt-4o-mini / deepseek-chat / qwen-plus")
     llmKeyField = NSSecureTextField()
     llmKeyField.placeholderString = "未设置（sk-...）"
+    llmKeyField.widthAnchor.constraint(equalToConstant: 240).isActive = true
     llmTestButton = NSButton(title: "测试连通性", target: self, action: #selector(testLlmTapped))
     llmTestButton.bezelStyle = .rounded
-    llmStatusLabel = makeHint("")
-    let testRow = NSStackView(views: [llmTestButton, llmStatusLabel])
-    testRow.orientation = .horizontal
-    testRow.spacing = 10
+    llmTestButton.controlSize = .small
+    llmStatusLabel = makeHint("尚未测试")
 
     let (extraScroll, extraView) = makeTextEditor(height: 64, monospaced: true)
     llmExtraParamsView = extraView
@@ -233,47 +328,48 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     resetPrompt.bezelStyle = .rounded
     resetPrompt.controlSize = .small
 
-    return makePane([
-      makeSection("LLM 语义清洗（OpenAI 兼容接口）", rows: [
-        makeSwitchRow("启用 LLM 清洗", "松手定稿后调用云端模型去口水词、补标点、修正术语；失败自动回退原文", llmEnabledSwitch),
-        makeFormRow("API 端点", llmBaseUrlField, hint: "base_url，不带末尾 /chat/completions"),
-        makeFormRow("模型名", llmModelField),
-        makeFormRow("API Key", llmKeyField, hint: "保存在 ~/.squirrelvoice/credentials.yaml（权限 600）；留空 = 保持不变"),
-        makeFormRow("", testRow),
+    return makePane(headerCard: makeHeaderCard(
+      symbol: "sparkles", color: .systemPurple, title: "LLM 清洗",
+      desc: "松手定稿后调用云端模型，去口水词、补标点、修正术语；任何失败都自动回退原文，不会丢字。"), groups: [
+      makeGroup(rows: [
+        makeControlRow("启用 LLM 清洗", control: llmEnabledSwitch),
       ]),
-      makeSection("高级", rows: [
-        makeFormRow("额外参数", extraScroll,
-                    hint: "JSON 对象，合并进请求体（model / messages / stream 除外）。例：{\"enable_thinking\":false}；留空不附加",
-                    topAligned: true),
-        makeFormRow("清洗提示词", promptScroll,
-                    hint: "LLM system prompt，可直接修改；改坏了点「恢复默认」", trailingHint: resetPrompt,
-                    topAligned: true),
-      ]),
+      makeGroup(header: "API", rows: [
+        makeControlRow("API 端点", control: llmBaseUrlField),
+        makeControlRow("模型名", control: llmModelField),
+        makeControlRow("API Key", control: llmKeyField),
+        makeControlRow("连通性", control: llmTestButton, subtitleLabel: llmStatusLabel),
+      ], footer: "OpenAI 兼容接口，端点为 base_url（不带末尾 /chat/completions）。API Key 保存在 ~/.squirrelvoice/credentials.yaml（权限 600），留空表示保持不变。"),
+      makeGroup(header: "高级", rows: [
+        makeEditorRow("额外参数", editor: extraScroll),
+        makeEditorRow("清洗提示词", editor: promptScroll, trailingButton: resetPrompt),
+      ], footer: "额外参数为 JSON 对象，合并进请求体（model / messages / stream 除外），例如 {\"enable_thinking\":false}；留空不附加。提示词是 LLM 的 system prompt，改坏了点「恢复默认」。"),
     ])
   }
 
   private func buildSpeakerPane() -> NSView {
     speakerEnabledSwitch = NSSwitch()
-    speakerStatusLabel = NSTextField(labelWithString: "…")
-    speakerStatusLabel.lineBreakMode = .byWordWrapping
-    speakerStatusLabel.maximumNumberOfLines = 0
+    speakerEnabledSwitch.controlSize = .small
+    speakerStatusLabel = makeHint("…")
     registerButton = NSButton(title: "注册声纹", target: self, action: #selector(registerTapped))
     registerButton.bezelStyle = .rounded
+    registerButton.controlSize = .small
     let clear = NSButton(title: "清除声纹", target: self, action: #selector(clearSpeakerTapped))
     clear.bezelStyle = .rounded
-    let buttons = NSStackView(views: [registerButton, clear])
+    clear.controlSize = .small
+    let buttons = NSStackView(views: [clear, registerButton])
     buttons.orientation = .horizontal
     buttons.spacing = 8
 
-    return makePane([
-      makeSection("说话人过滤（FluidAudio 离线声纹）", rows: [
-        makeSwitchRow("启用说话人过滤", "松手后离线 diarization，只保留本人语音（需先注册声纹）", speakerEnabledSwitch),
-      ]),
-      makeSection("声纹", rows: [
-        makeFormRow("状态", speakerStatusLabel),
-        makeFormRow("", buttons,
-                    hint: "点「注册声纹」开始录音，说完点「停止录音」。不限时长，建议录 10s 以上（越长越准）"),
-      ]),
+    return makePane(headerCard: makeHeaderCard(
+      symbol: "person.wave.2.fill", color: .systemOrange, title: "说话人过滤",
+      desc: "松手后在本地离线分析录音（FluidAudio 声纹匹配），只保留你本人的语音，过滤旁人插话。"), groups: [
+      makeGroup(rows: [
+        makeControlRow("启用说话人过滤", control: speakerEnabledSwitch),
+      ], footer: "需要先注册声纹才能生效。"),
+      makeGroup(header: "声纹", rows: [
+        makeControlRow("声纹", control: buttons, subtitleLabel: speakerStatusLabel),
+      ], footer: "点「注册声纹」开始录音，说完点「停止录音」。不限时长，建议录 10 秒以上，越长越准。"),
     ])
   }
 
@@ -285,32 +381,35 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     disableShiftSwitch = NSSwitch()
     disableDeployHotkeySwitch = NSSwitch()
     hideHantSwitch = NSSwitch()
+    for sw in [singleSchemaSwitch, disableSwitcherSwitch, lockSimplifiedSwitch,
+               disablePunctToggleSwitch, disableShiftSwitch, disableDeployHotkeySwitch, hideHantSwitch] {
+      sw!.controlSize = .small
+    }
 
-    return makePane([
-      makeSection("输入方案", rows: [
-        makeSwitchRow("只保留「雾凇拼音」", "方案列表只留简体全拼，隐藏双拼 / 九键等其他方案", singleSchemaSwitch),
-        makeSwitchRow("禁用方案选单快捷键", "屏蔽 F4、Ctrl+`、Ctrl+Shift+`，不会再误触弹出方案菜单", disableSwitcherSwitch),
+    return makePane(headerCard: makeHeaderCard(
+      symbol: "keyboard", color: .systemGray, title: "输入法",
+      desc: "关掉用不到的功能，避免误触快捷键切走。方案和快捷键改动在保存后写入 Rime 补丁并自动重新部署。"), groups: [
+      makeGroup(header: "输入方案", rows: [
+        makeControlRow("只保留「雾凇拼音」", subtitle: "方案列表只留简体全拼，隐藏双拼 / 九键等其他方案", control: singleSchemaSwitch),
+        makeControlRow("禁用方案选单快捷键", subtitle: "屏蔽 F4、Ctrl+`、Ctrl+Shift+`，不再误触弹出方案菜单", control: disableSwitcherSwitch),
       ]),
-      makeSection("容易误触的快捷键", rows: [
-        makeSwitchRow("锁定简体", "屏蔽 Ctrl+Shift+4 简繁切换，每次新输入会话都恢复简体", lockSimplifiedSwitch),
-        makeSwitchRow("禁用中英标点切换", "屏蔽 Ctrl+Shift+3", disablePunctToggleSwitch),
-        makeSwitchRow("禁用 Shift 切换中英", "左 Shift 不再切到英文模式（Caps Lock 仍可切换）", disableShiftSwitch),
-        makeSwitchRow("禁用「重新部署」快捷键", "屏蔽 Ctrl+Option+`（紧挨语音热键 option+`，误触会重新部署）；重新切换一次输入法后生效", disableDeployHotkeySwitch),
+      makeGroup(header: "快捷键", rows: [
+        makeControlRow("锁定简体", subtitle: "屏蔽 Ctrl+Shift+4 简繁切换，新输入会话总是恢复简体", control: lockSimplifiedSwitch),
+        makeControlRow("禁用中英标点切换", subtitle: "屏蔽 Ctrl+Shift+3", control: disablePunctToggleSwitch),
+        makeControlRow("禁用 Shift 切换中英", subtitle: "左 Shift 不再切到英文模式（Caps Lock 仍可切换）", control: disableShiftSwitch),
+        makeControlRow("禁用「重新部署」快捷键", subtitle: "屏蔽 Ctrl+Option+`（紧挨语音热键，误触会重新部署）；重新切换一次输入法后生效", control: disableDeployHotkeySwitch),
       ]),
-      makeSection("系统输入源", rows: [
-        makeSwitchRow("隐藏「鼠须管 · 繁体」", "从系统输入法列表移除繁体模式，切换输入法时不会切到它", hideHantSwitch),
-      ]),
-      makeSection("说明", rows: [
-        makeNoteRow("方案和快捷键改动点「保存」后写入 ~/Library/Rime/default.custom.yaml、rime_ice.custom.yaml 并自动重新部署。若这两个文件是你手写的，不会被覆盖。"),
-      ]),
+      makeGroup(header: "系统", rows: [
+        makeControlRow("隐藏「鼠须管 · 繁体」", subtitle: "从系统输入法列表移除繁体模式，切换输入法时不会切到它", control: hideHantSwitch),
+      ], footer: "写入 ~/Library/Rime/default.custom.yaml 和 rime_ice.custom.yaml。如果这两个文件是你手写的，不会被覆盖。"),
     ])
   }
 
   // MARK: - 布局辅助
 
-  /// 一页：可滚动的纵向分组列表。
-  private func makePane(_ sections: [NSView]) -> NSView {
-    let stack = NSStackView(views: sections)
+  /// 一页：大图标头部卡片 + 纵向分组列表，可滚动。
+  private func makePane(headerCard: NSView, groups: [NSView]) -> NSView {
+    let stack = NSStackView(views: [headerCard] + groups)
     stack.orientation = .vertical
     stack.alignment = .leading
     stack.spacing = 18
@@ -324,25 +423,62 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     scroll.drawsBackground = false
     scroll.documentView = doc
     NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 14),
-      stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 14),
-      stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -14),
-      stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -14),
+      stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 20),
+      stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 24),
+      stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -24),
+      stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -20),
       doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
       doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
       doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
     ])
-    for section in sections {
-      section.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+    for view in [headerCard] + groups {
+      view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
     }
     return scroll
   }
 
-  /// 分组：小标题 + 圆角卡片，卡片内各行以细分隔线隔开。
-  private func makeSection(_ title: String, rows: [NSView]) -> NSView {
-    let header = NSTextField(labelWithString: title)
-    header.font = .systemFont(ofSize: 12, weight: .semibold)
-    header.textColor = .secondaryLabelColor
+  /// 页面顶部：大彩色图标 + 粗体标题 + 灰色描述（系统设置风格头部卡片）。
+  private func makeHeaderCard(symbol: String, color: NSColor, title: String, desc: String) -> NSView {
+    let iconView = NSImageView(image: makeTileImage(symbol: symbol, color: color, size: 40, radius: 10, pointSize: 20))
+    iconView.widthAnchor.constraint(equalToConstant: 40).isActive = true
+    iconView.heightAnchor.constraint(equalToConstant: 40).isActive = true
+
+    let titleLabel = NSTextField(labelWithString: title)
+    titleLabel.font = .systemFont(ofSize: 16, weight: .bold)
+    let descLabel = makeHint(desc)
+    descLabel.font = .systemFont(ofSize: 12)
+    let texts = NSStackView(views: [titleLabel, descLabel])
+    texts.orientation = .vertical
+    texts.alignment = .leading
+    texts.spacing = 4
+
+    let row = NSStackView(views: [iconView, texts])
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 14
+    row.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+    row.translatesAutoresizingMaskIntoConstraints = false
+
+    let card = CardView()
+    card.addSubview(row)
+    NSLayoutConstraint.activate([
+      row.topAnchor.constraint(equalTo: card.topAnchor),
+      row.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+      row.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+      row.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+    ])
+    return card
+  }
+
+  /// 分组：可选小标题 + 圆角卡片 + 可选灰色脚注（系统设置 inset-grouped 结构）。
+  private func makeGroup(header: String? = nil, rows: [NSView], footer: String? = nil) -> NSView {
+    var views: [NSView] = []
+    if let header {
+      let headerLabel = NSTextField(labelWithString: header)
+      headerLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+      headerLabel.textColor = .secondaryLabelColor
+      views.append(headerLabel)
+    }
 
     let inner = NSStackView()
     inner.orientation = .vertical
@@ -351,10 +487,20 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     inner.translatesAutoresizingMaskIntoConstraints = false
     for (i, row) in rows.enumerated() {
       if i > 0 {
+        // 细分隔线，左侧缩进与行内容对齐
+        let sepContainer = NSView()
         let sep = NSBox()
         sep.boxType = .separator
-        inner.addArrangedSubview(sep)
-        sep.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        sepContainer.addSubview(sep)
+        sepContainer.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        NSLayoutConstraint.activate([
+          sep.leadingAnchor.constraint(equalTo: sepContainer.leadingAnchor, constant: 12),
+          sep.trailingAnchor.constraint(equalTo: sepContainer.trailingAnchor),
+          sep.centerYAnchor.constraint(equalTo: sepContainer.centerYAnchor),
+        ])
+        inner.addArrangedSubview(sepContainer)
+        sepContainer.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
       }
       inner.addArrangedSubview(row)
       row.widthAnchor.constraint(equalTo: inner.widthAnchor).isActive = true
@@ -362,104 +508,88 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     let card = CardView()
     card.addSubview(inner)
     NSLayoutConstraint.activate([
-      inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 2),
-      inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -2),
-      inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-      inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+      inner.topAnchor.constraint(equalTo: card.topAnchor),
+      inner.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+      inner.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+      inner.trailingAnchor.constraint(equalTo: card.trailingAnchor),
     ])
+    views.append(card)
 
-    let section = NSStackView(views: [header, card])
-    section.orientation = .vertical
-    section.alignment = .leading
-    section.spacing = 6
-    header.leadingAnchor.constraint(equalTo: section.leadingAnchor, constant: 4).isActive = true
-    card.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
-    return section
+    if let footer {
+      views.append(makeHint(footer))
+    }
+    let group = NSStackView(views: views)
+    group.orientation = .vertical
+    group.alignment = .leading
+    group.spacing = 6
+    for view in views {
+      if view !== card {
+        view.leadingAnchor.constraint(equalTo: group.leadingAnchor, constant: 12).isActive = true
+      }
+    }
+    card.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true
+    return group
   }
 
-  /// 「标题 + 说明 …… 开关」行（系统设置风格）。
-  private func makeSwitchRow(_ title: String, _ subtitle: String, _ toggle: NSSwitch) -> NSView {
+  /// 行：左侧「标题 + 副标题」，右侧控件（开关/输入框/按钮），控件右对齐。
+  private func makeControlRow(_ title: String, subtitle: String? = nil, control: NSView,
+                              subtitleLabel: NSTextField? = nil) -> NSView {
     let titleLabel = NSTextField(labelWithString: title)
     titleLabel.font = .systemFont(ofSize: 13)
-    let texts = NSStackView(views: [titleLabel, makeHint(subtitle)])
+    var textViews: [NSView] = [titleLabel]
+    if let subtitleLabel {
+      textViews.append(subtitleLabel)
+    } else if let subtitle {
+      textViews.append(makeHint(subtitle))
+    }
+    let texts = NSStackView(views: textViews)
     texts.orientation = .vertical
     texts.alignment = .leading
     texts.spacing = 2
-    texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    toggle.setContentHuggingPriority(.required, for: .horizontal)
-    toggle.setContentCompressionResistancePriority(.required, for: .horizontal)
-    let row = NSStackView(views: [texts, toggle])
+    texts.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    control.setContentHuggingPriority(.required, for: .horizontal)
+    control.setContentCompressionResistancePriority(.required, for: .horizontal)
+    let row = NSStackView(views: [texts, control])
     row.orientation = .horizontal
     row.alignment = .centerY
     row.spacing = 16
-    row.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
-    texts.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    toggle.trailingAnchor.constraint(equalTo: row.trailingAnchor).isActive = true
+    row.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+    control.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -12).isActive = true
     return row
   }
 
-  /// 「左标签 | 控件（+ 右侧附加控件）/ 下方灰色说明」行。
-  private func makeFormRow(_ label: String, _ control: NSView, hint: String? = nil,
-                           trailing: NSView? = nil, trailingHint: NSView? = nil,
-                           topAligned: Bool = false) -> NSView {
-    let labelView = NSTextField(labelWithString: label)
-    labelView.font = .systemFont(ofSize: 13)
-    labelView.alignment = .right
-    labelView.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
-
-    var controlLine: NSView = control
-    if let trailing {
-      trailing.setContentHuggingPriority(.required, for: .horizontal)
-      let line = NSStackView(views: [control, trailing])
-      line.orientation = .horizontal
-      line.spacing = 8
-      controlLine = line
+  /// 编辑框行：标题行（可选右侧按钮）+ 占满整行的多行编辑框。
+  private func makeEditorRow(_ title: String, editor: NSView, trailingButton: NSButton? = nil) -> NSView {
+    let titleLabel = NSTextField(labelWithString: title)
+    titleLabel.font = .systemFont(ofSize: 13)
+    var titleLineViews: [NSView] = [titleLabel]
+    if let trailingButton {
+      trailingButton.setContentHuggingPriority(.required, for: .horizontal)
+      titleLineViews.append(trailingButton)
     }
-    let right = NSStackView(views: [controlLine])
-    right.orientation = .vertical
-    right.alignment = .leading
-    right.spacing = 4
-    controlLine.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
-    if hint != nil || trailingHint != nil {
-      var views: [NSView] = []
-      if let hint { views.append(makeHint(hint)) }
-      if let trailingHint {
-        trailingHint.setContentHuggingPriority(.required, for: .horizontal)
-        views.append(trailingHint)
-      }
-      let hintLine = NSStackView(views: views)
-      hintLine.orientation = .horizontal
-      hintLine.alignment = .top
-      hintLine.spacing = 8
-      right.addArrangedSubview(hintLine)
-      hintLine.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
-    }
+    let titleLine = NSStackView(views: titleLineViews)
+    titleLine.orientation = .horizontal
+    titleLine.alignment = .centerY
+    titleLine.spacing = 8
+    titleLine.distribution = .fill
+    titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-    let row = NSStackView(views: [labelView, right])
-    row.orientation = .horizontal
-    row.alignment = topAligned ? .top : .firstBaseline
-    row.spacing = 12
-    row.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
-    right.trailingAnchor.constraint(equalTo: row.trailingAnchor).isActive = true
-    if topAligned {
-      // 文本编辑框没有基线：标签下移几像素与第一行文字对齐。
-      labelView.translatesAutoresizingMaskIntoConstraints = false
-      labelView.topAnchor.constraint(equalTo: right.topAnchor, constant: 4).isActive = true
-    }
-    return row
-  }
-
-  /// 卡片内的纯说明文字行。
-  private func makeNoteRow(_ text: String) -> NSView {
-    let row = NSStackView(views: [makeHint(text)])
-    row.edgeInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
-    return row
+    editor.setContentCompressionResistancePriority(.required, for: .vertical)
+    let column = NSStackView(views: [titleLine, editor])
+    column.orientation = .vertical
+    column.alignment = .leading
+    column.spacing = 6
+    column.edgeInsets = NSEdgeInsets(top: 9, left: 12, bottom: 10, right: 12)
+    titleLine.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -24).isActive = true
+    editor.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -24).isActive = true
+    return column
   }
 
   private func makeTextField(placeholder: String) -> NSTextField {
     let field = NSTextField()
     field.placeholderString = placeholder
     field.font = .systemFont(ofSize: 13)
+    field.widthAnchor.constraint(equalToConstant: 240).isActive = true
     return field
   }
 
@@ -493,6 +623,33 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     l.isSelectable = false
     l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     return l
+  }
+
+  /// 彩色圆角底 + 白色 SF Symbol 图标（系统设置风格）。
+  private func makeTileImage(symbol: String, color: NSColor, size: CGFloat, radius: CGFloat, pointSize: CGFloat) -> NSImage {
+    let side = NSSize(width: size, height: size)
+    return NSImage(size: side, flipped: false) { rect in
+      color.setFill()
+      NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+      guard let base = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) else { return true }
+      let configured = base.withSymbolConfiguration(.init(pointSize: pointSize, weight: .semibold)) ?? base
+      // 先单独渲染符号，再用 sourceIn 把剪影刷成白色（避免影响底色）。
+      let symbolSize = configured.size
+      let whiteSymbol = NSImage(size: symbolSize, flipped: false) { symRect in
+        configured.draw(in: symRect)
+        NSColor.white.setFill()
+        symRect.fill(using: .sourceIn)
+        return true
+      }
+      let origin = NSPoint(x: (size - symbolSize.width) / 2, y: (size - symbolSize.height) / 2)
+      whiteSymbol.draw(in: NSRect(origin: origin, size: symbolSize))
+      return true
+    }
+  }
+
+  /// 侧边栏行图标（小号 tile）。
+  private func sidebarIcon(symbol: String, color: NSColor) -> NSImage {
+    makeTileImage(symbol: symbol, color: color, size: 24, radius: 6, pointSize: 12)
   }
 
   // MARK: - 数据加载 / 保存
@@ -869,4 +1026,38 @@ private final class VoiceprintRecorder {
         guard let start = startTime else { return 0 }
         return Int(Date().timeIntervalSince(start))
     }
+}
+
+// MARK: - 侧边栏数据源
+
+extension VoiceNativeSettingsWindow: NSTableViewDataSource, NSTableViewDelegate {
+  func numberOfRows(in tableView: NSTableView) -> Int {
+    sidebarEntries.count
+  }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+    let entry = sidebarEntries[row]
+    let cell = NSTableCellView()
+    let imageView = NSImageView(image: sidebarIcon(symbol: entry.symbol, color: entry.color))
+    imageView.translatesAutoresizingMaskIntoConstraints = false
+    imageView.widthAnchor.constraint(equalToConstant: 24).isActive = true
+    imageView.heightAnchor.constraint(equalToConstant: 24).isActive = true
+    let label = NSTextField(labelWithString: entry.title)
+    label.font = .systemFont(ofSize: 13)
+    label.translatesAutoresizingMaskIntoConstraints = false
+    cell.addSubview(imageView)
+    cell.addSubview(label)
+    NSLayoutConstraint.activate([
+      imageView.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
+      imageView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      label.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 8),
+      label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+      label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor),
+    ])
+    return cell
+  }
+
+  func tableViewSelectionDidChange(_ notification: Notification) {
+    selectPane(sidebarTable.selectedRow)
+  }
 }

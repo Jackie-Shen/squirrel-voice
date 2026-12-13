@@ -1,0 +1,40 @@
+#!/bin/bash
+# Squirrel (SquirrelVoice) 用户级安装后脚本——全程不需要管理员权限。
+#
+# 与 scripts/postinstall（系统级，需 root）的区别：
+#   - 装在 ~/Library/Input Methods（macOS 官方支持的用户级输入法目录）
+#   - TCC 副本放 ~/Applications 而不是 /Applications（用户目录，免 root）
+#   - 注册/启用/选中输入源直接以当前用户执行，不需要 sudo -u
+set -e
+
+squirrel_app_root="$HOME/Library/Input Methods/Squirrel.app"
+squirrel_executable="${squirrel_app_root}/Contents/MacOS/Squirrel"
+rime_shared_data_path="${squirrel_app_root}/Contents/SharedSupport"
+lsregister="/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister"
+
+killall Squirrel > /dev/null 2>&1 || true
+
+# TIS 注册输入源
+"${squirrel_executable}" --register-input-source
+
+# Rime 数据预构建（可用 RIME_NO_PREBUILD=1 跳过）
+if [ -z "${RIME_NO_PREBUILD}" ]; then
+    pushd "${rime_shared_data_path}" > /dev/null
+    "${squirrel_executable}" --build
+    popd > /dev/null
+fi
+
+# TCC 副本（与系统级安装对齐；用户目录下的 Applications，免 root）
+mkdir -p "$HOME/Applications"
+if [ -d "$HOME/Applications/Squirrel.app" ]; then
+    /bin/rm -rf "$HOME/Applications/Squirrel.app"
+fi
+/bin/cp -R "${squirrel_app_root}" "$HOME/Applications/Squirrel.app"
+
+# LaunchServices 注册
+"${lsregister}" -f "${squirrel_app_root}" || true
+"${lsregister}" -f "$HOME/Applications/Squirrel.app" || true
+
+# 启用并选中输入源
+"${squirrel_executable}" --enable-input-source
+"${squirrel_executable}" --select-input-source
