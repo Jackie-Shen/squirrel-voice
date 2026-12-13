@@ -54,9 +54,9 @@ extension SquirrelInputController {
 
   /// 第 2 行候选文本：录音中 → "置信度 87%"；松手后 → status 文案；定稿/无信息 → nil。
   private static func voiceSecondRow(status: String?, confidence: String?) -> String? {
-    if let s = status, !s.isEmpty { return s }
-    if let c = confidence, let v = Double(c) {
-      return "置信度 \(Int(v * 100))%"
+    if let statusText = status, !statusText.isEmpty { return statusText }
+    if let confText = confidence, let value = Double(confText) {
+      return "置信度 \(Int(value * 100))%"
     }
     return nil
   }

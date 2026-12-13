@@ -314,9 +314,9 @@ final class VoiceNativeCoordinator {
     let source = VoiceNativeAudioSource(deviceUID: config.audioDeviceUID)
     self.audioSource = source
     if config.speakerFilterEnabled {
-      source.onFloat16k = { [weak self] f in
+      source.onFloat16k = { [weak self] samples in
         guard let self else { return }
-        self.audioQueue.async { self.accumulated16k.append(contentsOf: f) }
+        self.audioQueue.async { self.accumulated16k.append(contentsOf: samples) }
       }
     }
 
@@ -338,12 +338,12 @@ final class VoiceNativeCoordinator {
         // 松手后 finalize 期间 partial 会持续进来 → 不算卡死，继续等真正的 .ended。
         self.lastEventTime = Date()
         switch event {
-        case .volatile(let r):
-          if !r.text.isEmpty { self.lastPartialText = r.text }
-          self.route(.partial(text: r.text, confidence: nil))
-        case .final_(let r):
+        case .volatile(let result):
+          if !result.text.isEmpty { self.lastPartialText = result.text }
+          self.route(.partial(text: result.text, confidence: nil))
+        case .final_(let result):
           self.segQueue.sync {
-            self.finalSegments.append((text: r.text, start: r.startTime, end: r.endTime))
+            self.finalSegments.append((text: result.text, start: result.startTime, end: result.endTime))
           }
           // 用已定稿全文刷新预览
           let full = self.segQueue.sync { self.finalSegments.map { $0.text }.joined() }
@@ -517,23 +517,27 @@ final class VoiceNativeCoordinator {
     audioQueue.sync { accumulated16k = [] }
   }
 
-  // MARK: - 事件路由（到激活输入控制器）
+}
+
+// MARK: - 事件路由（到激活输入控制器）
+
+extension VoiceNativeCoordinator {
 
   private func route(_ event: VoiceNativeEvent) {
     // Esc 作废闸门：取消前已排队的 partial/final 事件可能仍恢复执行，不得回填候选窗。
     guard !cancelled else {
-      if case .partial(let t, _) = event {
-        SquirrelVoiceLog.write("route 忽略（Esc 已作废）.partial=\"\(t.prefix(30))\"")
+      if case .partial(let text, _) = event {
+        SquirrelVoiceLog.write("route 忽略（Esc 已作废）.partial=\"\(text.prefix(30))\"")
       }
       return
     }
     switch event {
     case .start:
       SquirrelVoiceLog.write("route .start")
-    case .partial(let t, _):
-      SquirrelVoiceLog.write("route .partial text=\"\(t.prefix(50))\"")
-    case .final(let t, let s):
-      SquirrelVoiceLog.write("route .final text=\"\(t.prefix(50))\" status=\(s ?? "nil")")
+    case .partial(let text, _):
+      SquirrelVoiceLog.write("route .partial text=\"\(text.prefix(50))\"")
+    case .final(let text, let status):
+      SquirrelVoiceLog.write("route .final text=\"\(text.prefix(50))\" status=\(status ?? "nil")")
     case .done:
       break
     }
@@ -572,10 +576,10 @@ final class VoiceNativeCoordinator {
                              by myRanges: [(start: Float, end: Float)]) -> [(text: String, start: Double, end: Double)] {
     return segments.filter { seg in
       guard seg.end > seg.start else { return true }   // 无时间戳：保留（宁多勿漏）
-      let s = Float(seg.start)
-      let e = Float(seg.end)
-      return myRanges.contains { r in
-        Swift.min(e, r.end) - Swift.max(s, r.start) > 0
+      let segStart = Float(seg.start)
+      let segEnd = Float(seg.end)
+      return myRanges.contains { range in
+        Swift.min(segEnd, range.end) - Swift.max(segStart, range.start) > 0
       }
     }
   }

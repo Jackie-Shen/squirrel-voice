@@ -48,7 +48,7 @@ identifier_name:
   min_length: # only min_length
     warning: 3
     error: 2
-  excluded: [i, URL, of, by] # excluded via string array
+  excluded: [i, URL, of, by, final_] # final_ 是转写事件的 JSON 线格式枚举名（final 为关键字），改名会破坏兼容性
 large_tuple:
   warning: 3
   error: 5

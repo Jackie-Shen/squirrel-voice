@@ -275,7 +275,11 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     ])
   }
 
-  // MARK: - 各页面内容
+}
+
+// MARK: - 各页面内容
+
+extension VoiceNativeSettingsWindow {
 
   private func buildVoicePane() -> NSView {
     voiceEnabledSwitch = NSSwitch()
@@ -405,7 +409,11 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     ])
   }
 
-  // MARK: - 布局辅助
+}
+
+// MARK: - 布局辅助
+
+extension VoiceNativeSettingsWindow {
 
   /// 一页：大图标头部卡片 + 纵向分组列表，可滚动。
   private func makePane(headerCard: NSView, groups: [NSView]) -> NSView {
@@ -617,12 +625,12 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
 
   /// 灰色说明文字：自动换行。
   private func makeHint(_ text: String) -> NSTextField {
-    let l = NSTextField(wrappingLabelWithString: text)
-    l.font = .systemFont(ofSize: 11)
-    l.textColor = .secondaryLabelColor
-    l.isSelectable = false
-    l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    return l
+    let label = NSTextField(wrappingLabelWithString: text)
+    label.font = .systemFont(ofSize: 11)
+    label.textColor = .secondaryLabelColor
+    label.isSelectable = false
+    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    return label
   }
 
   /// 彩色圆角底 + 白色 SF Symbol 图标（系统设置风格）。
@@ -652,7 +660,11 @@ final class VoiceNativeSettingsWindow: NSWindow, NSWindowDelegate {
     makeTileImage(symbol: symbol, color: color, size: 24, radius: 6, pointSize: 12)
   }
 
-  // MARK: - 数据加载 / 保存
+}
+
+// MARK: - 数据加载 / 保存
+
+extension VoiceNativeSettingsWindow {
 
   /// 重建设备下拉列表；selectedUID 不在列表里（拔线等）时选中"系统默认"并提示。
   private func populateMics(selectedUID: String) {
@@ -979,15 +991,15 @@ private final class VoiceprintRecorder {
         let src = VoiceNativeAudioSource(deviceUID: VoiceNativeConfig.load().audioDeviceUID)
         self.source = src
         // 与过滤路径完全相同：onFloat16k 旁路累积 16kHz mono（同一 AVCaptureSession + 同一降采样）。
-        src.onFloat16k = { [weak self] f in
+        src.onFloat16k = { [weak self] samples in
             guard let self else { return }
             self.lock.lock()
-            self.accumulated.append(contentsOf: f)
-            let n = self.accumulated.count
+            self.accumulated.append(contentsOf: samples)
+            let total = self.accumulated.count
             // 每累积 ~1s（16000 采样）记一次，确认 onFloat16k 在触发。
-            if n - self.lastLogCount >= 16000 {
-                self.lastLogCount = n
-                SquirrelVoiceLog.write("VoiceprintRecorder [诊断] onFloat16k 累积 \(n) 采样（\(String(format: "%.1f", Double(n)/16000.0))s）")
+            if total - self.lastLogCount >= 16000 {
+                self.lastLogCount = total
+                SquirrelVoiceLog.write("VoiceprintRecorder [诊断] onFloat16k 累积 \(total) 采样（\(String(format: "%.1f", Double(total)/16000.0))s）")
             }
             self.lock.unlock()
         }

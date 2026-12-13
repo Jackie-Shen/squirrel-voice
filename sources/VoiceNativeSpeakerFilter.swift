@@ -107,9 +107,9 @@ final class VoiceNativeSpeakerFilter {
       let models = try await Task.detached(priority: .userInitiated) {
         try DiarizerModels.load(localSegmentationModel: segURL, localEmbeddingModel: embURL)
       }.value
-      let d = DiarizerManager(config: DiarizerConfig())
-      d.initialize(models: models)
-      diarizer = d
+      let manager = DiarizerManager(config: DiarizerConfig())
+      manager.initialize(models: models)
+      diarizer = manager
       isModelReady = true
       SquirrelVoiceLog.write("SpeakerFilter 模型就绪（本地加载，离线）")
       return (true, nil)
@@ -128,7 +128,7 @@ final class VoiceNativeSpeakerFilter {
       return (false, "录音太短（<1s）", 0)
     }
     let (ok, err) = await prepareModels()
-    guard ok, let d = diarizer else {
+    guard ok, let manager = diarizer else {
       return (false, err ?? "模型未就绪", 0)
     }
     do {
@@ -138,7 +138,7 @@ final class VoiceNativeSpeakerFilter {
       // 取「最长的一段」（最可能是你清晰连续说话）的 embedding 当声纹，保证与过滤段同算法同空间。
       let totalSecs = Double(samples.count) / 16000.0
       SquirrelVoiceLog.write("SpeakerFilter [诊断] enroll 输入：\(samples.count) 采样 = \(String(format: "%.2f", totalSecs))s @16kHz")
-      let result = try d.performCompleteDiarization(samples, sampleRate: 16000)
+      let result = try manager.performCompleteDiarization(samples, sampleRate: 16000)
       guard !result.segments.isEmpty else {
         SquirrelVoiceLog.write("SpeakerFilter [诊断] enroll：diarization 未产出任何段（整段被判为静音？）")
         return (false, "未检测到有效语音（请对着麦克风清晰说话）", 0)
@@ -153,9 +153,9 @@ final class VoiceNativeSpeakerFilter {
       }
       SquirrelVoiceLog.write("SpeakerFilter [诊断] enroll 分段（共 \(result.segments.count)）：\(segDesc.joined(separator: " "))")
       // 选最长段；并列时取 qualityScore 更高者。
-      let best = result.segments.max { a, b in
-        if a.durationSeconds != b.durationSeconds { return a.durationSeconds < b.durationSeconds }
-        return a.qualityScore < b.qualityScore
+      let best = result.segments.max { lhs, rhs in
+        if lhs.durationSeconds != rhs.durationSeconds { return lhs.durationSeconds < rhs.durationSeconds }
+        return lhs.qualityScore < rhs.qualityScore
       }!
       let emb = best.embedding
       guard !emb.isEmpty else { return (false, "无法提取声纹", 0) }
@@ -163,16 +163,16 @@ final class VoiceNativeSpeakerFilter {
       // 若你独自连续说话，各段都应高相似（都是你）；若出现低值 → 有背景音/分段不一致。
       var selfSims: [String] = []
       for (i, seg) in result.segments.enumerated() {
-        let s = Self.cosineSimilarity(emb, seg.embedding)
-        selfSims.append(String(format: "#\(i)=%.3f", s))
+        let sim = Self.cosineSimilarity(emb, seg.embedding)
+        selfSims.append(String(format: "#\(i)=%.3f", sim))
       }
       SquirrelVoiceLog.write("SpeakerFilter [诊断] 声纹(取自 \(String(format: "%.2f", best.startTimeSeconds))-\(String(format: "%.2f", best.endTimeSeconds))s q=\(String(format: "%.2f", best.qualityScore))) vs 各段 sim：\(selfSims.joined(separator: " "))")
       // 【对照实验】用 extractSpeakerEmbedding（整段全 1 mask，绕过 diarization）算"整段声纹"，
       // 对比它和 diarization 声纹的 sim。若两者高 → 问题在 diarization 短段；若也低 → 音频/模型层面。
       do {
-        let wholeEmb = try d.extractSpeakerEmbedding(from: samples)
-        let s = Self.cosineSimilarity(emb, wholeEmb)
-        SquirrelVoiceLog.write("SpeakerFilter [对照] 整段embedding vs diarization声纹 sim=\(String(format: "%.3f", s))（整段|v|=\(String(format: "%.3f", Self.l2Norm(wholeEmb)))）")
+        let wholeEmb = try manager.extractSpeakerEmbedding(from: samples)
+        let sim = Self.cosineSimilarity(emb, wholeEmb)
+        SquirrelVoiceLog.write("SpeakerFilter [对照] 整段embedding vs diarization声纹 sim=\(String(format: "%.3f", sim))（整段|v|=\(String(format: "%.3f", Self.l2Norm(wholeEmb)))）")
       } catch {
         SquirrelVoiceLog.write("SpeakerFilter [对照] extractSpeakerEmbedding 失败：\(error.localizedDescription)")
       }
@@ -207,7 +207,7 @@ final class VoiceNativeSpeakerFilter {
     guard let myEmb = emb, !myEmb.isEmpty else { return nil }
     guard samples.count > 16000 else { return nil }
     let (ok, _) = await prepareModels()
-    guard ok, let d = diarizer else { return nil }
+    guard ok, let manager = diarizer else { return nil }
     do {
       let totalSecs = Double(samples.count) / 16000.0
 
@@ -216,14 +216,14 @@ final class VoiceNativeSpeakerFilter {
       // 但整段法稳定 0.77~0.85。所以用整段法做主判断，diarization 段只用于多人时定位"我在哪"。
       var wholeSim: Float = -1
       do {
-        let wholeEmb = try d.extractSpeakerEmbedding(from: samples)
+        let wholeEmb = try manager.extractSpeakerEmbedding(from: samples)
         wholeSim = Self.cosineSimilarity(myEmb, wholeEmb)
       } catch {
         SquirrelVoiceLog.write("SpeakerFilter 整段embedding失败：\(error.localizedDescription)")
       }
 
       // diarization 分段（多人时定位本人区间；短句场景段不可靠，仅作辅助）。
-      let result = try d.performCompleteDiarization(samples, sampleRate: 16000)
+      let result = try manager.performCompleteDiarization(samples, sampleRate: 16000)
       var mySegs: [(Float, Float)] = []
       var segMaxSim: Float = -1
       for seg in result.segments {
@@ -267,24 +267,24 @@ final class VoiceNativeSpeakerFilter {
   // MARK: - 工具
 
   /// 余弦相似度（两向量须同维；不同维返回 0）。
-  static func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
-    guard a.count == b.count, !a.isEmpty else { return 0 }
-    var dot: Float = 0, na: Float = 0, nb: Float = 0
-    for i in a.indices {
-      dot += a[i] * b[i]
-      na += a[i] * a[i]
-      nb += b[i] * b[i]
+  static func cosineSimilarity(_ vecA: [Float], _ vecB: [Float]) -> Float {
+    guard vecA.count == vecB.count, !vecA.isEmpty else { return 0 }
+    var dot: Float = 0, normA: Float = 0, normB: Float = 0
+    for i in vecA.indices {
+      dot += vecA[i] * vecB[i]
+      normA += vecA[i] * vecA[i]
+      normB += vecB[i] * vecB[i]
     }
-    let denom = (na * nb).squareRoot()
+    let denom = (normA * normB).squareRoot()
     guard denom > 0 else { return 0 }
     return dot / denom
   }
 
   /// L2 范数（向量长度）。诊断用：对比声纹与各段 embedding 的量级是否一致。
-  static func l2Norm(_ v: [Float]) -> Float {
-    var s: Float = 0
-    for x in v { s += x * x }
-    return s.squareRoot()
+  static func l2Norm(_ vector: [Float]) -> Float {
+    var sum: Float = 0
+    for element in vector { sum += element * element }
+    return sum.squareRoot()
   }
 
   /// 合并重叠或间隔 < gap 的区间。
@@ -292,12 +292,12 @@ final class VoiceNativeSpeakerFilter {
     guard !ranges.isEmpty else { return [] }
     let sorted = ranges.sorted { $0.0 < $1.0 }
     var merged: [(Float, Float)] = [sorted[0]]
-    for r in sorted.dropFirst() {
+    for range in sorted.dropFirst() {
       let last = merged[merged.count - 1]
-      if r.0 <= last.1 + gap {
-        merged[merged.count - 1] = (last.0, Swift.max(last.1, r.1))
+      if range.0 <= last.1 + gap {
+        merged[merged.count - 1] = (last.0, Swift.max(last.1, range.1))
       } else {
-        merged.append(r)
+        merged.append(range)
       }
     }
     return merged.map { (start: $0.0, end: $0.1) }

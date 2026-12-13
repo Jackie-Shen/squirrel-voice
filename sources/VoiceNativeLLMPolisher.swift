@@ -95,11 +95,11 @@ final class VoiceNativeLLMPolisher {
 
   /// 记录一条成功提交的文本进上下文窗口。
   func addCommitted(_ text: String) {
-    let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !t.isEmpty else { return }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
     contextLock.lock()
     defer { contextLock.unlock() }
-    context.append(t)
+    context.append(trimmed)
     if context.count > maxContextTurns { context.removeFirst(context.count - maxContextTurns) }
   }
 
@@ -222,8 +222,8 @@ final class VoiceNativeLLMPolisher {
     // 引号包裹剥离
     let pairs: [(String, String)] = [("\u{201C}", "\u{201D}"), ("\u{2018}", "\u{2019}"), ("\"", "\""), ("'", "'")]
     if text.count >= 2 {
-      let f = String(text.first!), l = String(text.last!)
-      if pairs.contains(where: { $0.0 == f && $0.1 == l }) {
+      let firstChar = String(text.first!), lastChar = String(text.last!)
+      if pairs.contains(where: { $0.0 == firstChar && $0.1 == lastChar }) {
         text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
       }
     }

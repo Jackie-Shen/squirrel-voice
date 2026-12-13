@@ -58,8 +58,8 @@ public enum TranscriptionEvent: Sendable, Codable, Equatable {
     /// Returns the transcript text for progress reporting, or nil for non-text events.
     public var progressMessage: String? {
         switch self {
-        case .volatile(let r): return r.text
-        case .final_(let r): return r.text
+        case .volatile(let result): return result.text
+        case .final_(let result): return result.text
         case .diarization, .ended: return nil
         }
     }

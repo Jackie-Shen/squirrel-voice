@@ -59,31 +59,31 @@ struct VoiceNativeConfig {
   }
 
   static func load() -> VoiceNativeConfig {
-    let d = UserDefaults.standard
+    let defaults = UserDefaults.standard
     return VoiceNativeConfig(
-      enabled: d.object(forKey: Key.enabled) as? Bool ?? true,
-      hotkey: d.string(forKey: Key.hotkey) ?? "option+grave",
-      llmEnabled: d.object(forKey: Key.llmEnabled) as? Bool ?? false,
-      llmBaseUrl: d.string(forKey: Key.llmBaseUrl) ?? "",
-      llmModel: d.string(forKey: Key.llmModel) ?? "",
-      llmPrompt: d.string(forKey: Key.llmPrompt) ?? "",
-      llmExtraParams: d.string(forKey: Key.llmExtraParams) ?? "",
-      audioDeviceUID: d.string(forKey: Key.audioDeviceUID) ?? "",
-      speakerFilterEnabled: d.object(forKey: Key.speakerFilterEnabled) as? Bool ?? false
+      enabled: defaults.object(forKey: Key.enabled) as? Bool ?? true,
+      hotkey: defaults.string(forKey: Key.hotkey) ?? "option+grave",
+      llmEnabled: defaults.object(forKey: Key.llmEnabled) as? Bool ?? false,
+      llmBaseUrl: defaults.string(forKey: Key.llmBaseUrl) ?? "",
+      llmModel: defaults.string(forKey: Key.llmModel) ?? "",
+      llmPrompt: defaults.string(forKey: Key.llmPrompt) ?? "",
+      llmExtraParams: defaults.string(forKey: Key.llmExtraParams) ?? "",
+      audioDeviceUID: defaults.string(forKey: Key.audioDeviceUID) ?? "",
+      speakerFilterEnabled: defaults.object(forKey: Key.speakerFilterEnabled) as? Bool ?? false
     )
   }
 
   func save() {
-    let d = UserDefaults.standard
-    d.set(enabled, forKey: Key.enabled)
-    d.set(hotkey, forKey: Key.hotkey)
-    d.set(llmEnabled, forKey: Key.llmEnabled)
-    d.set(llmBaseUrl, forKey: Key.llmBaseUrl)
-    d.set(llmModel, forKey: Key.llmModel)
-    d.set(llmPrompt, forKey: Key.llmPrompt)
-    d.set(llmExtraParams, forKey: Key.llmExtraParams)
-    d.set(audioDeviceUID, forKey: Key.audioDeviceUID)
-    d.set(speakerFilterEnabled, forKey: Key.speakerFilterEnabled)
+    let defaults = UserDefaults.standard
+    defaults.set(enabled, forKey: Key.enabled)
+    defaults.set(hotkey, forKey: Key.hotkey)
+    defaults.set(llmEnabled, forKey: Key.llmEnabled)
+    defaults.set(llmBaseUrl, forKey: Key.llmBaseUrl)
+    defaults.set(llmModel, forKey: Key.llmModel)
+    defaults.set(llmPrompt, forKey: Key.llmPrompt)
+    defaults.set(llmExtraParams, forKey: Key.llmExtraParams)
+    defaults.set(audioDeviceUID, forKey: Key.audioDeviceUID)
+    defaults.set(speakerFilterEnabled, forKey: Key.speakerFilterEnabled)
   }
 }
 
@@ -105,12 +105,12 @@ enum VoiceNativeCredentials {
     let url = fileURL()
     guard let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
     for line in content.split(separator: "\n") {
-      let t = line.trimmingCharacters(in: .whitespaces)
-      if t.hasPrefix("llm_api_key:") {
-        let v = t.dropFirst("llm_api_key:".count)
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if trimmed.hasPrefix("llm_api_key:") {
+        let value = trimmed.dropFirst("llm_api_key:".count)
           .trimmingCharacters(in: .whitespaces)
           .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-        return v.isEmpty ? nil : String(v)
+        return value.isEmpty ? nil : String(value)
       }
     }
     return nil
@@ -129,8 +129,8 @@ enum VoiceNativeCredentials {
       }
       var replaced = false
       for i in lines.indices {
-        let t = lines[i].trimmingCharacters(in: .whitespaces)
-        if t.hasPrefix("llm_api_key:") {
+        let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("llm_api_key:") {
           lines[i] = "llm_api_key: \(key)"
           replaced = true
         }
@@ -148,8 +148,8 @@ enum VoiceNativeCredentials {
   /// 脱敏展示（前 4 + 后 4，中间 ***）；过短只返回长度提示。
   static func mask(_ key: String) -> String {
     guard key.count > 8 else { return "已设置(\(key.count) 字符)" }
-    let f = key.prefix(4), l = key.suffix(4)
-    return "\(f)***\(l)"
+    let front = key.prefix(4), last = key.suffix(4)
+    return "\(front)***\(last)"
   }
 }
 
@@ -192,33 +192,33 @@ struct VoiceNativeRimeTweaks: Equatable {
   static let managedMarker = "squirrel_voice_managed"
 
   static func load() -> VoiceNativeRimeTweaks {
-    let d = UserDefaults.standard
+    let defaults = UserDefaults.standard
     return VoiceNativeRimeTweaks(
-      singleSchema: d.bool(forKey: Key.singleSchema),
-      disableSwitcherHotkeys: d.bool(forKey: Key.disableSwitcherHotkeys),
-      lockSimplified: d.bool(forKey: Key.lockSimplified),
-      disablePunctToggle: d.bool(forKey: Key.disablePunctToggle),
-      disableShiftAsciiToggle: d.bool(forKey: Key.disableShiftAsciiToggle),
-      disableDeployHotkey: d.bool(forKey: Key.disableDeployHotkey)
+      singleSchema: defaults.bool(forKey: Key.singleSchema),
+      disableSwitcherHotkeys: defaults.bool(forKey: Key.disableSwitcherHotkeys),
+      lockSimplified: defaults.bool(forKey: Key.lockSimplified),
+      disablePunctToggle: defaults.bool(forKey: Key.disablePunctToggle),
+      disableShiftAsciiToggle: defaults.bool(forKey: Key.disableShiftAsciiToggle),
+      disableDeployHotkey: defaults.bool(forKey: Key.disableDeployHotkey)
     )
   }
 
   func save() {
-    let d = UserDefaults.standard
-    d.set(singleSchema, forKey: Key.singleSchema)
-    d.set(disableSwitcherHotkeys, forKey: Key.disableSwitcherHotkeys)
-    d.set(lockSimplified, forKey: Key.lockSimplified)
-    d.set(disablePunctToggle, forKey: Key.disablePunctToggle)
-    d.set(disableShiftAsciiToggle, forKey: Key.disableShiftAsciiToggle)
-    d.set(disableDeployHotkey, forKey: Key.disableDeployHotkey)
+    let defaults = UserDefaults.standard
+    defaults.set(singleSchema, forKey: Key.singleSchema)
+    defaults.set(disableSwitcherHotkeys, forKey: Key.disableSwitcherHotkeys)
+    defaults.set(lockSimplified, forKey: Key.lockSimplified)
+    defaults.set(disablePunctToggle, forKey: Key.disablePunctToggle)
+    defaults.set(disableShiftAsciiToggle, forKey: Key.disableShiftAsciiToggle)
+    defaults.set(disableDeployHotkey, forKey: Key.disableDeployHotkey)
   }
 
   /// Rime 补丁是否相同（决定保存时要不要重新部署）。
   func sameRimePatch(as other: VoiceNativeRimeTweaks) -> Bool {
-    var a = self, b = other
-    a.disableDeployHotkey = false
-    b.disableDeployHotkey = false
-    return a == b
+    var mine = self, theirs = other
+    mine.disableDeployHotkey = false
+    theirs.disableDeployHotkey = false
+    return mine == theirs
   }
 
   /// rime-ice default.yaml 里启用的 key_binder 绑定（去掉被屏蔽的切换键后整体覆盖）。

@@ -61,12 +61,12 @@ final class VoiceNativeAudioSource: NSObject, AudioCaptureSource, @unchecked Sen
 
   nonisolated var format: AVAudioFormat {
     get async throws {
-      if let f = captureFormat { return f }
+      if let captureFormat { return captureFormat }
       // 未 start 时给一个合理的默认（48kHz mono float32），TranscriptionSession 会转换。
-      guard let f = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1) else {
+      guard let fallback = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1) else {
         throw CaptureError.noDevice
       }
-      return f
+      return fallback
     }
   }
 
